@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>SnapDo - Flash Notes</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    colors: {
+                        "surface-bright": "#292e22",
+                        "secondary-fixed-dim": "#d7d4cc",
+                        "outline": "#73776b",
+                        "surface-tint": "#ffb59e",
+                        "background": "#0d0f0b",
+                        "on-background": "#e4e7d8",
+                        "inverse-surface": "#fbf9f3",
+                        "on-primary-fixed": "#742509",
+                        "on-surface-variant": "#a9ac9f",
+                        "on-tertiary-container": "#585750",
+                        "tertiary-dim": "#e0dcd4",
+                        "on-tertiary": "#615f58",
+                        "primary-fixed": "#ffdbd0",
+                        "on-error": "#490106",
+                        "primary-container": "#7e2c10",
+                        "outline-variant": "#46493e",
+                        "on-secondary-fixed-variant": "#5c5c55",
+                        "secondary-dim": "#9f9e96",
+                        "on-primary-fixed-variant": "#994022",
+                        "on-surface": "#e4e7d8",
+                        "on-secondary-container": "#c1bfb7",
+                        "surface-container": "#181a14",
+                        "on-secondary": "#20201b",
+                        "on-primary-container": "#ffc2b0",
+                        "secondary": "#9f9e96",
+                        "tertiary-fixed": "#efebe2",
+                        "on-tertiary-fixed-variant": "#63615a",
+                        "surface-container-high": "#1e2119",
+                        "primary-fixed-dim": "#ffc8b8",
+                        "tertiary": "#fdf9f0",
+                        "error-container": "#7f2927",
+                        "surface-container-lowest": "#000000",
+                        "secondary-fixed": "#e5e2da",
+                        "error": "#ee7d77",
+                        "on-error-container": "#ff9993",
+                        "surface": "#0d0f0b",
+                        "surface-dim": "#0d0f0b",
+                        "secondary-container": "#3c3c36",
+                        "tertiary-container": "#efebe2",
+                        "surface-container-low": "#12140f",
+                        "on-tertiary-fixed": "#46453e",
+                        "inverse-on-surface": "#555550",
+                        "tertiary-fixed-dim": "#e0dcd4",
+                        "primary-dim": "#ffa183",
+                        "primary": "#ffb59e",
+                        "inverse-primary": "#9e4326",
+                        "error-dim": "#bb5551",
+                        "surface-container-highest": "#24271e",
+                        "surface-variant": "#24271e",
+                        "on-secondary-fixed": "#40403a",
+                        "on-primary": "#752609",
+                        // Mapped specific brand colors for direct use alongside standard tokens
+                        "obsidian": "#171816",
+                        "graphite": "#22231F",
+                        "warm-carbon": "#2B2C27",
+                        "ivory-ink": "#F2EEE5",
+                        "stone-text": "#B0ACA2",
+                        "ash-metadata": "#77766F",
+                        "metal-hairline": "#3B3C36",
+                        "burnished-signal": "#D16A49"
+                    },
+                    borderRadius: {
+                        DEFAULT: "0.25rem",
+                        lg: "0.5rem",
+                        xl: "0.75rem",
+                        "2xl": "1.375rem",
+                        full: "9999px"
+                    },
+                    fontFamily: {
+                        headline: ["Geist", "sans-serif"],
+                        display: ["Geist", "sans-serif"],
+                        body: ["Geist", "sans-serif"],
+                        mono: ["JetBrains Mono", "monospace"]
+                    },
+                    boxShadow: {
+                        'machined': '0 20px 40px -10px rgba(10, 10, 8, 0.8), 0 0 0 1px #3B3C36 inset, 0 1px 0 0 rgba(255,255,255,0.05) inset'
+                    }
+                }
+            }
+        }
+    </script>
+<style>
+        body { background-color: #0d0f0b; }
+        /* Dimmed desktop background effect */
+        .desktop-bg {
+            position: fixed;
+            inset: 0;
+            background: radial-gradient(circle at 50% 50%, rgba(30, 32, 28, 0.8) 0%, rgba(13, 15, 11, 1) 100%);
+            z-index: -1;
+        }
+        /* Subtle grain texture */
+        .grain-overlay {
+            position: absolute;
+            inset: 0;
+            background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+            opacity: 0.015;
+            pointer-events: none;
+            z-index: 10;
+        }
+        
+        /* Custom Scrollbar for inner content */
+        ::-webkit-scrollbar {
+            width: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #3B3C36;
+            border-radius: 10px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #46493e;
+        }
+    </style>
+</head>
+<body class="font-body text-[13px] text-ivory-ink antialiased h-screen w-screen flex items-center justify-center overflow-hidden">
+<div class="desktop-bg backdrop-blur-sm"></div>
+<!-- Main Application Shell -->
+<main class="relative w-full max-w-[1180px] h-[760px] bg-obsidian rounded-2xl shadow-machined flex flex-col overflow-hidden border border-metal-hairline ring-1 ring-black/50">
+<div class="grain-overlay rounded-2xl"></div>
+<!-- Header: TopAppBar / Command Capture -->
+<header class="flex items-center justify-between px-6 w-full max-w-[1120px] mx-auto docked full-width top-0 h-[72px] border-b border-metal-hairline shadow-sm relative z-20 shrink-0">
+<!-- Brand Logo Monogram -->
+<div class="flex items-center shrink-0 mr-6 group cursor-pointer">
+<div class="w-8 h-8 flex items-center justify-center border border-metal-hairline rounded bg-surface-container-high text-ivory-ink transition-colors duration-200 group-active:scale-[0.985]">
+<span class="font-display font-bold tracking-tight text-sm">S</span>
+</div>
+</div>
+<!-- Command Capture Field -->
+<div class="flex-grow flex items-center h-full relative">
+<input autocomplete="off" class="w-full bg-transparent border-none text-[17px] font-headline text-ivory-ink placeholder-stone-text focus:ring-0 focus:outline-none py-4" placeholder="输入指令或捕捉想法..." spellcheck="false" type="text"/>
+<div class="absolute right-2 flex items-center gap-2 opacity-50 font-mono text-[11px] text-ash-metadata pointer-events-none">
+<span class="px-1.5 py-0.5 border border-metal-hairline rounded">⌘</span>
+<span class="px-1.5 py-0.5 border border-metal-hairline rounded">K</span>
+</div>
+</div>
+<!-- Trailing Actions -->
+<div class="flex items-center gap-4 shrink-0 ml-6">
+<button class="text-stone-text hover:text-ivory-ink hover:bg-surface-bright transition-colors w-8 h-8 flex items-center justify-center rounded active:scale-[0.985] duration-200">
+<span class="material-symbols-outlined text-lg" style="font-variation-settings: 'FILL' 0;">keyboard_command_key</span>
+</button>
+<button class="text-stone-text hover:text-ivory-ink hover:bg-surface-bright transition-colors w-8 h-8 flex items-center justify-center rounded active:scale-[0.985] duration-200">
+<span class="material-symbols-outlined text-lg" style="font-variation-settings: 'FILL' 0;">settings</span>
+</button>
+</div>
+</header>
+<!-- Main Workspace Area -->
+<div class="flex flex-1 h-[calc(100%-72px)] overflow-hidden relative z-10">
+<!-- SideNavBar -->
+<nav class="fixed left-0 top-0 h-full flex flex-col justify-between py-8 w-[72px] border-r border-metal-hairline bg-surface-container-low mt-[72px] shrink-0 relative z-20">
+<div class="flex flex-col gap-2 mt-4">
+<!-- Active Tab: 01 Flash Notes -->
+<button class="flex flex-col items-center justify-center border-l-2 border-burnished-signal bg-surface-container-high text-ivory-ink py-4 w-full group relative transition-all duration-300 ease-in-out cursor-default">
+<span class="material-symbols-outlined text-[20px] mb-1" style="font-variation-settings: 'FILL' 1;">edit_note</span>
+<span class="font-label font-medium text-[10px] uppercase tracking-[0.1em] mt-1 text-center leading-tight">01<br/>闪念</span>
+</button>
+<!-- Inactive Tabs -->
+<button class="flex flex-col items-center justify-center text-stone-text py-4 w-full border-l-2 border-transparent hover:text-ivory-ink hover:bg-surface-container-highest transition-all duration-300 ease-in-out group">
+<span class="material-symbols-outlined text-[20px] mb-1" style="font-variation-settings: 'FILL' 0;">check_circle</span>
+<span class="font-label font-medium text-[10px] uppercase tracking-[0.1em] mt-1 text-center leading-tight group-hover:text-ivory-ink text-stone-text">02<br/>待办</span>
+</button>
+<button class="flex flex-col items-center justify-center text-stone-text py-4 w-full border-l-2 border-transparent hover:text-ivory-ink hover:bg-surface-container-highest transition-all duration-300 ease-in-out group">
+<span class="material-symbols-outlined text-[20px] mb-1" style="font-variation-settings: 'FILL' 0;">view_kanban</span>
+<span class="font-label font-medium text-[10px] uppercase tracking-[0.1em] mt-1 text-center leading-tight group-hover:text-ivory-ink text-stone-text">03<br/>画板</span>
+</button>
+<button class="flex flex-col items-center justify-center text-stone-text py-4 w-full border-l-2 border-transparent hover:text-ivory-ink hover:bg-surface-container-highest transition-all duration-300 ease-in-out group">
+<span class="material-symbols-outlined text-[20px] mb-1" style="font-variation-settings: 'FILL' 0;">account_balance_wallet</span>
+<span class="font-label font-medium text-[10px] uppercase tracking-[0.1em] mt-1 text-center leading-tight group-hover:text-ivory-ink text-stone-text">04<br/>账本</span>
+</button>
+</div>
+<div class="flex flex-col gap-2 mb-20">
+<button class="flex flex-col items-center justify-center text-stone-text py-3 w-full border-l-2 border-transparent hover:text-ivory-ink hover:bg-surface-container-highest transition-all duration-300 ease-in-out">
+<span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 0;">settings</span>
+</button>
+<button class="flex flex-col items-center justify-center text-stone-text py-3 w-full border-l-2 border-transparent hover:text-ivory-ink hover:bg-surface-container-highest transition-all duration-300 ease-in-out">
+<span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 0;">help_outline</span>
+</button>
+</div>
+</nav>
+<!-- Content Canvas (Flash Notes) -->
+<section class="flex-1 bg-graphite flex flex-col h-full overflow-hidden">
+<!-- Header / Filter Bar -->
+<div class="px-8 pt-8 pb-4 shrink-0 flex items-end justify-between border-b border-metal-hairline mx-4">
+<h1 class="font-headline text-[28px] font-semibold tracking-tight text-ivory-ink">闪念</h1>
+<div class="flex gap-4 text-[13px]">
+<button class="text-ivory-ink border-b border-burnished-signal pb-1">全部</button>
+<button class="text-stone-text hover:text-ivory-ink pb-1 transition-colors">已链接</button>
+<button class="text-stone-text hover:text-ivory-ink pb-1 transition-colors">已转换</button>
+<button class="text-stone-text hover:text-ivory-ink pb-1 transition-colors">归档</button>
+</div>
+</div>
+<!-- Notes List -->
+<div class="flex-1 overflow-y-auto px-4 py-4 space-y-1">
+<!-- Selected Row -->
+<div class="group flex items-center justify-between p-4 bg-warm-carbon rounded-lg cursor-default relative ring-1 ring-metal-hairline">
+<!-- Burnished Signal Marker -->
+<div class="absolute left-0 top-1/2 -translate-y-1/2 w-[2px] h-3/5 bg-burnished-signal rounded-r-full"></div>
+<div class="pl-2 flex-1 truncate pr-4">
+<h3 class="text-[14px] font-medium text-ivory-ink truncate">关于 AI 客服项目的初步调研</h3>
+<div class="flex items-center gap-3 mt-1.5 text-[11px] font-mono text-ash-metadata">
+<span class="flex items-center gap-1"><span class="material-symbols-outlined text-[12px]">schedule</span> 2分钟前</span>
+<span>JESON</span>
+<span class="flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-burnished-signal"></span> 进行中</span>
+</div>
+</div>
+<div class="flex items-center gap-2 opacity-100 shrink-0">
+<button class="w-7 h-7 flex items-center justify-center rounded text-stone-text hover:text-ivory-ink hover:bg-surface-bright transition-colors">
+<span class="material-symbols-outlined text-[16px]">more_horiz</span>
+</button>
+</div>
+</div>
+<!-- Unselected Row -->
+<div class="group flex items-center justify-between p-4 hover:bg-surface-container-high rounded-lg cursor-pointer transition-colors relative border-b border-transparent hover:border-transparent border-metal-hairline last:border-transparent">
+<div class="pl-2 flex-1 truncate pr-4">
+<h3 class="text-[14px] font-medium text-stone-text group-hover:text-ivory-ink transition-colors truncate">下周组内分享会主题构思：设计系统中的动效语言</h3>
+<div class="flex items-center gap-3 mt-1.5 text-[11px] font-mono text-ash-metadata">
+<span class="flex items-center gap-1"><span class="material-symbols-outlined text-[12px]">schedule</span> 3小时前</span>
+<span>SYSTEM</span>
+</div>
+</div>
+<div class="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+<button class="w-7 h-7 flex items-center justify-center rounded text-stone-text hover:text-ivory-ink hover:bg-surface-bright transition-colors">
+<span class="material-symbols-outlined text-[16px]">more_horiz</span>
+</button>
+</div>
+</div>
+<!-- Unselected Row -->
+<div class="group flex items-center justify-between p-4 hover:bg-surface-container-high rounded-lg cursor-pointer transition-colors relative border-b border-transparent hover:border-transparent border-metal-hairline last:border-transparent">
+<div class="pl-2 flex-1 truncate pr-4">
+<h3 class="text-[14px] font-medium text-stone-text group-hover:text-ivory-ink transition-colors truncate">记得支付云服务器年费</h3>
+<div class="flex items-center gap-3 mt-1.5 text-[11px] font-mono text-ash-metadata">
+<span class="flex items-center gap-1"><span class="material-symbols-outlined text-[12px]">schedule</span> 昨天 14:20</span>
+<span class="flex items-center gap-1"><span class="material-symbols-outlined text-[12px]">account_balance_wallet</span> 待出账</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<!-- Right Inspector (Detail View) -->
+<aside class="w-[360px] bg-obsidian border-l border-metal-hairline shrink-0 flex flex-col h-full transform transition-transform duration-300 ease-out z-30 relative">
+<!-- Inspector Header -->
+<div class="flex items-center justify-between px-6 py-5 border-b border-metal-hairline shrink-0">
+<div class="flex items-center gap-2 text-stone-text text-[12px]">
+<span class="material-symbols-outlined text-[16px]">folder</span>
+<span class="hover:text-ivory-ink cursor-pointer transition-colors">项目</span>
+<span class="material-symbols-outlined text-[14px]">chevron_right</span>
+<span class="text-ivory-ink">客服优化</span>
+</div>
+<button class="text-stone-text hover:text-ivory-ink w-7 h-7 flex items-center justify-center rounded hover:bg-surface-bright transition-colors">
+<span class="material-symbols-outlined text-[18px]">close</span>
+</button>
+</div>
+<!-- Inspector Content -->
+<div class="flex-1 overflow-y-auto px-6 py-6 space-y-6">
+<div>
+<h2 class="text-[20px] font-headline font-medium text-ivory-ink leading-snug">关于 AI 客服项目的初步调研</h2>
+<div class="flex flex-wrap gap-2 mt-4 text-[12px] font-mono">
+<span class="px-2 py-1 bg-surface-bright border border-metal-hairline rounded text-stone-text">#调研</span>
+<span class="px-2 py-1 bg-surface-bright border border-metal-hairline rounded text-stone-text">#AI</span>
+<span class="px-2 py-1 border border-burnished-signal/30 text-burnished-signal rounded flex items-center gap-1 bg-burnished-signal/5">
+<span class="w-1.5 h-1.5 rounded-full bg-burnished-signal"></span> 进行中
+                            </span>
+</div>
+</div>
+<div class="text-[14px] text-stone-text leading-relaxed space-y-4 font-body">
+<p>需要对比目前市面上主流的几种大模型在客服场景下的响应延迟和准确率。初步倾向于使用私有化部署方案以保证数据安全。</p>
+<p>核心关注点：<br/>1. 历史对话的上下文窗口管理。<br/>2. 知识库检索（RAG）的命中率优化。<br/>3. 边缘场景的降级策略（转人工触发机制）。</p>
+</div>
+</div>
+<!-- Inspector Flow Actions (Bottom) -->
+<div class="px-6 py-5 border-t border-metal-hairline bg-surface-container-lowest shrink-0 space-y-3">
+<span class="text-[10px] uppercase font-mono text-ash-metadata tracking-wider">FLOW ACTIONS</span>
+<div class="grid grid-cols-2 gap-2">
+<button class="flex items-center justify-center gap-2 py-2 px-3 bg-burnished-signal hover:bg-inverse-primary text-ivory-ink rounded-lg text-[13px] font-medium transition-colors duration-200 active:scale-[0.985]">
+<span class="material-symbols-outlined text-[16px]" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+                            转换为待办
+                        </button>
+<button class="flex items-center justify-center gap-2 py-2 px-3 bg-surface-bright hover:bg-surface-container-highest border border-metal-hairline text-ivory-ink rounded-lg text-[13px] transition-colors duration-200 active:scale-[0.985]">
+<span class="material-symbols-outlined text-[16px]">view_kanban</span>
+                            移至看板
+                        </button>
+</div>
+<div class="flex gap-2">
+<button class="flex-1 flex items-center justify-center gap-1.5 py-1.5 text-stone-text hover:text-ivory-ink hover:bg-surface-bright rounded text-[12px] transition-colors">
+<span class="material-symbols-outlined text-[14px]">account_balance_wallet</span> 记录开支
+                        </button>
+<button class="flex-1 flex items-center justify-center gap-1.5 py-1.5 text-stone-text hover:text-ivory-ink hover:bg-surface-bright rounded text-[12px] transition-colors">
+<span class="material-symbols-outlined text-[14px]">share</span> 共享
+                        </button>
+<button class="flex-1 flex items-center justify-center gap-1.5 py-1.5 text-stone-text hover:text-ivory-ink hover:bg-surface-bright rounded text-[12px] transition-colors">
+<span class="material-symbols-outlined text-[14px]">download</span> 导出
+                        </button>
+<button class="flex items-center justify-center w-8 py-1.5 text-stone-text hover:text-error hover:bg-error/10 rounded transition-colors">
+<span class="material-symbols-outlined text-[14px]">delete</span>
+</button>
+</div>
+</div>
+</aside>
+</div>
+<!-- Global Footer Status Bar -->
+<footer class="h-8 border-t border-metal-hairline bg-obsidian flex items-center justify-between px-4 shrink-0 relative z-40">
+<div class="flex items-center gap-2 text-[11px] font-mono text-ash-metadata">
+<span class="material-symbols-outlined text-[14px] text-burnished-signal">cloud_done</span>
+<span>同步已完成</span>
+</div>
+<div class="flex items-center gap-4 text-[11px] font-mono text-ash-metadata">
+<span><kbd class="px-1 py-0.5 border border-metal-hairline rounded mx-0.5 bg-surface-bright">⌘</kbd><kbd class="px-1 py-0.5 border border-metal-hairline rounded mx-0.5 bg-surface-bright">K</kbd> 指令集</span>
+<span><kbd class="px-1 py-0.5 border border-metal-hairline rounded mx-0.5 bg-surface-bright">N</kbd> 新建</span>
+</div>
+</footer>
+</main>
+<script>
+        // Micro-interaction for selected row in list
+        document.querySelectorAll('.cursor-pointer').forEach(row => {
+            row.addEventListener('mousedown', function() {
+                this.style.transform = 'scale(0.995)';
+            });
+            row.addEventListener('mouseup', function() {
+                this.style.transform = 'scale(1)';
+            });
+            row.addEventListener('mouseleave', function() {
+                this.style.transform = 'scale(1)';
+            });
+        });
+    </script>
+</body></html>

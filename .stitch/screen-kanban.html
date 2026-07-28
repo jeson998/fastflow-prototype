@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>SnapDo - 看板</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@100..900&amp;family=Geist+Mono:wght@100..900&amp;family=Noto+Sans+SC:wght@100..900&amp;family=Public+Sans:ital,wght@0,100..900;1,100..900&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    colors: {
+                        'warm-canvas': '#F2EFE7',
+                        'raised-paper': '#FBFAF6',
+                        'charcoal-ink': '#191A16',
+                        'graphite-text': '#55564F',
+                        'faded-annotation': '#898A82',
+                        'pencil-rule': '#D8D4C9',
+                        'soft-rule': '#E7E3DA',
+                        'terracotta-signal': '#C65338',
+                        'signal-wash': '#F3DED6'
+                    },
+                    borderRadius: {
+                        "DEFAULT": "0.25rem",
+                        "lg": "0.5rem",
+                        "xl": "0.75rem",
+                        "full": "9999px"
+                    },
+                    fontFamily: {
+                        "headline": ["Satoshi", "Noto Sans SC", "sans-serif"],
+                        "display": ["Satoshi", "Noto Sans SC", "sans-serif"],
+                        "body": ["Satoshi", "Noto Sans SC", "sans-serif"],
+                        "label": ["Satoshi", "Noto Sans SC", "sans-serif"],
+                        "mono": ["Geist Mono", "JetBrains Mono", "monospace"]
+                    },
+                    fontSize: {
+                        'page-title': ['34px', { lineHeight: '1.2', letterSpacing: '-0.035em', fontWeight: '600' }],
+                        'section-title': ['20px', { lineHeight: '1.4', letterSpacing: '-0.02em', fontWeight: '600' }],
+                        'body-base': ['15px', { lineHeight: '1.6', fontWeight: '400' }],
+                        'meta': ['12px', { letterSpacing: '0.03em', fontWeight: '500' }]
+                    }
+                }
+            }
+        }
+    </script>
+<style>
+        body {
+            background-color: #F2EFE7; /* Warm Canvas */
+            color: #191A16; /* Charcoal Ink */
+            font-family: 'Noto Sans SC', sans-serif;
+            overflow: hidden; /* App-like feel */
+        }
+        .flow-trace {
+            position: absolute;
+            height: 2px;
+            background-color: #C65338;
+            top: 50%;
+            right: -16px;
+            width: 16px;
+            opacity: 0.5;
+            pointer-events: none;
+        }
+        .drag-lift {
+            transform: translateY(-2px) scale(1.02);
+            box-shadow: 0 10px 25px -5px rgba(25, 26, 22, 0.05), 0 8px 10px -6px rgba(25, 26, 22, 0.01);
+            z-index: 10;
+        }
+    </style>
+</head>
+<body class="flex h-screen w-full antialiased text-body-base">
+<!-- Flow Spine (SideNavBar) -->
+<nav aria-label="Main Navigation" class="fixed left-0 top-0 bottom-0 flex flex-col items-center py-8 z-50 bg-[#F2EFE7] font-headline text-[14px] tracking-tight docked left-0 h-full w-[88px] border-r border-[#D8D4C9] flat no shadows transition-all duration-200 ease-in-out shrink-0">
+<!-- Brand Logo -->
+<div class="mb-12 font-headline font-semibold text-[18px] text-[#191A16]">SnapDo</div>
+<!-- Capabilities -->
+<ul class="flex flex-col gap-6 w-full items-center">
+<!-- 闪念 (Inactive) -->
+<li class="w-full flex justify-center group relative cursor-pointer">
+<a class="flex flex-col items-center gap-1 text-[#55564F] hover:text-[#191A16] transition-colors" href="#">
+<span class="material-symbols-outlined text-[22px]">lightbulb</span>
+<span class="text-xs font-medium">闪念</span>
+</a>
+</li>
+<!-- 待办 (Inactive) -->
+<li class="w-full flex justify-center group relative cursor-pointer">
+<a class="flex flex-col items-center gap-1 text-[#55564F] hover:text-[#191A16] transition-colors" href="#">
+<span class="material-symbols-outlined text-[22px]">check_circle</span>
+<span class="text-xs font-medium">待办</span>
+</a>
+</li>
+<!-- 看板 (Active) -->
+<li class="w-full flex justify-center group relative cursor-pointer">
+<a class="flex flex-col items-center gap-1 text-[#C65338] font-semibold border-r-2 border-[#C65338] pr-2 ml-2 transition-colors" href="#">
+<span class="material-symbols-outlined text-[22px]" style="font-variation-settings: 'FILL' 1;">view_kanban</span>
+<span class="text-xs">看板</span>
+</a>
+</li>
+<!-- 账本 (Inactive) -->
+<li class="w-full flex justify-center group relative cursor-pointer">
+<a class="flex flex-col items-center gap-1 text-[#55564F] hover:text-[#191A16] transition-colors" href="#">
+<span class="material-symbols-outlined text-[22px]">account_balance_wallet</span>
+<span class="text-xs font-medium">账本</span>
+</a>
+</li>
+</ul>
+<div class="mt-auto">
+<a class="flex flex-col items-center gap-1 text-[#55564F] hover:text-[#191A16] transition-colors" href="#">
+<span class="material-symbols-outlined text-[22px]">settings</span>
+<span class="text-xs font-medium">设置</span>
+</a>
+</div>
+</nav>
+<!-- Main Workspace Area -->
+<div class="ml-[88px] flex-1 flex flex-col h-full bg-raised-paper relative">
+<!-- Global Capture Field (Top area, integrated into canvas) -->
+<header class="px-10 pt-8 pb-6 shrink-0 z-40 bg-raised-paper/80 backdrop-blur-sm">
+<div class="max-w-4xl w-full mx-auto">
+<div class="flex items-center gap-3 border-b border-pencil-rule pb-2 group focus-within:border-terracotta-signal transition-colors duration-200">
+<span class="material-symbols-outlined text-graphite-text text-xl">add</span>
+<input class="flex-1 bg-transparent border-none outline-none text-lg text-charcoal-ink placeholder:text-faded-annotation font-body focus:ring-0 px-0" placeholder="Add a task, note, or log an expense..." type="text"/>
+<div class="flex items-center gap-2 opacity-50 group-focus-within:opacity-100 transition-opacity">
+<span class="font-mono text-[10px] bg-soft-rule px-1.5 py-0.5 rounded text-graphite-text">⌘</span>
+<span class="font-mono text-[10px] bg-soft-rule px-1.5 py-0.5 rounded text-graphite-text">K</span>
+</div>
+</div>
+<!-- Context metadata line (simulated parse) -->
+<div class="mt-2 flex items-center gap-4 text-xs font-mono text-faded-annotation h-4">
+<!-- Invisible by default, populates on typing -->
+</div>
+</div>
+</header>
+<!-- Focus Canvas (Kanban Board) -->
+<main class="flex-1 overflow-x-auto px-10 pb-8 scrollbar-hide">
+<!-- Context & Controls -->
+<div class="flex justify-between items-end mb-8 max-w-[1400px] w-full min-w-max">
+<div>
+<h1 class="text-section-title text-charcoal-ink mb-1 flex items-center gap-2">
+                        AI 客服
+                        <button class="text-graphite-text hover:text-charcoal-ink transition-colors focus:outline-none">
+<span class="material-symbols-outlined text-lg">expand_more</span>
+</button>
+</h1>
+<p class="text-meta text-faded-annotation">Development sprint tracking.</p>
+</div>
+<div class="flex items-center gap-4">
+<button class="flex items-center gap-1.5 text-sm font-medium text-graphite-text hover:text-charcoal-ink transition-colors">
+<span class="material-symbols-outlined text-[18px]">filter_list</span>
+                        过滤
+                    </button>
+<div class="flex -space-x-2">
+<img class="w-6 h-6 rounded-full border border-raised-paper ring-1 ring-soft-rule object-cover" data-alt="A small, professional circular avatar portrait of an Asian male software engineer with short black hair, wearing a dark minimal t-shirt, set against a calm warm-white background. The lighting is soft and natural." src="https://lh3.googleusercontent.com/aida-public/AB6AXuBUZF2gw1VpPbdaY0F0FuSiBi3YuOgi_kx5GDGYiGlVo2vOkY79yDDluljmSS3o6QWkf0eLblDQNdpR1dwHf2MdCyIs9YVcIaWu1gpC1UEPLM01zAiSyOHFzgKXeSuP9-kgXnxrRzWJuL0LcDMs0fY7zYqjblG6pPRtVDGPVHEiGMWpvUp6lQ4qpxVaF3VBQSKVrtfTFjbSFka8NbjMh1OiGEegEvNS8Y-R20F4V_XB4AgrqXZNgRgrfMH9ntFRoWzdLI4Y5-PBCn8"/>
+<img class="w-6 h-6 rounded-full border border-raised-paper ring-1 ring-soft-rule object-cover" data-alt="A small, professional circular avatar portrait of an Asian female product designer with sleek shoulder-length hair, wearing a neutral grey top, set against a quiet minimalist warm paper background. Studio lighting." src="https://lh3.googleusercontent.com/aida-public/AB6AXuCcleA8NLhrmaOUm2z0cXHeMsBFRl8ERPn5RMVdWZgdBb6j3fYaZ7Ckv8siZrsXXmU5uGcUX98uhWOK0ENoEqje9IV00cPHEz3JqGQu1FHSSKYnBxdv6vtGSyqLNk6UXAyPQxYjT-Hq99lif0uZ5drrkw2ryySE7xbMn59_KBPhyj0ZsTra3B1ZRgsX0m-2efeBBiry5TYXqrUa5E5EvJKNOnTLEOuQ7DCb5N_9A0rb_aCf-iS8so8I6WL6a90BoxvBv4lxElyqsnE"/>
+<div class="w-6 h-6 rounded-full border border-raised-paper bg-soft-rule flex items-center justify-center text-[9px] font-mono text-graphite-text z-10">+2</div>
+</div>
+</div>
+</div>
+<!-- Board Columns -->
+<div class="flex gap-8 h-full min-w-max max-w-[1400px]">
+<!-- Backlog Column -->
+<section class="w-[280px] flex flex-col shrink-0">
+<header class="flex justify-between items-center mb-4 text-sm font-medium border-b border-soft-rule pb-2">
+<div class="flex items-center gap-2 text-charcoal-ink">
+                            Backlog <span class="font-mono text-faded-annotation text-[10px] bg-warm-canvas px-1.5 rounded">4</span>
+</div>
+<button class="text-graphite-text hover:text-charcoal-ink">
+<span class="material-symbols-outlined text-[18px]">add</span>
+</button>
+</header>
+<div class="flex flex-col gap-3 flex-1 overflow-y-auto pr-1">
+<!-- Card -->
+<article class="bg-warm-canvas/50 border border-soft-rule rounded-lg p-3 cursor-grab hover:border-pencil-rule transition-colors">
+<h3 class="text-sm font-medium text-charcoal-ink mb-3 leading-snug">知识库文档批量导入</h3>
+<div class="flex justify-between items-center text-faded-annotation font-mono text-[11px]">
+<span>ISSUE-14</span>
+<div class="flex items-center gap-2">
+<img class="w-4 h-4 rounded-full" data-alt="A very small circular avatar photo of a developer, minimal style." src="https://lh3.googleusercontent.com/aida-public/AB6AXuDrpetReh7CAc46OT28ylWBo0-J-ZzbqjdBQHp7SJKAJTxsUhKoIRDfLrumbgFgJIRhIBsBCPzhpTmFhAmemhIzrAlyoA_y0hozCnElKOldN9OIYN5avQjrWtltLOarulZILoD3MChf3eqaZGrrwy5R7-V5Dm9L75CUOeN1WHH3LqU6uFqA3hSriVdXrpCnsIZQlq9Hsw2JI-SEI1RtGA5lqnnNT3GBXP54Wdy8xM8OBBUbaaAdf3Nvsex5ivsYLC199duqVX0QdkE"/>
+</div>
+</div>
+</article>
+<!-- Card -->
+<article class="bg-warm-canvas/50 border border-soft-rule rounded-lg p-3 cursor-grab hover:border-pencil-rule transition-colors">
+<h3 class="text-sm font-medium text-charcoal-ink mb-3 leading-snug">会话满意度评价入口</h3>
+<div class="flex justify-between items-center text-faded-annotation font-mono text-[11px]">
+<span>ISSUE-18</span>
+</div>
+</article>
+<!-- Card -->
+<article class="bg-warm-canvas/50 border border-soft-rule rounded-lg p-3 cursor-grab hover:border-pencil-rule transition-colors">
+<h3 class="text-sm font-medium text-charcoal-ink mb-3 leading-snug">工作台首屏加载优化</h3>
+<div class="flex justify-between items-center text-faded-annotation font-mono text-[11px]">
+<span class="text-terracotta-signal">HIGH</span>
+</div>
+</article>
+<!-- Card -->
+<article class="bg-warm-canvas/50 border border-soft-rule rounded-lg p-3 cursor-grab hover:border-pencil-rule transition-colors">
+<h3 class="text-sm font-medium text-graphite-text italic mb-3 leading-snug">接入微信客服通道？（讨论）</h3>
+<div class="flex justify-between items-center text-faded-annotation font-mono text-[11px]">
+<span>DRAFT</span>
+</div>
+</article>
+</div>
+</section>
+<!-- Divider -->
+<div class="w-[1px] bg-soft-rule h-full shrink-0"></div>
+<!-- 本周待办 Column -->
+<section class="w-[280px] flex flex-col shrink-0">
+<header class="flex justify-between items-center mb-4 text-sm font-medium border-b border-soft-rule pb-2">
+<div class="flex items-center gap-2 text-charcoal-ink">
+                            本周待办 <span class="font-mono text-faded-annotation text-[10px] bg-warm-canvas px-1.5 rounded">2</span>
+</div>
+<button class="text-graphite-text hover:text-charcoal-ink">
+<span class="material-symbols-outlined text-[18px]">add</span>
+</button>
+</header>
+<div class="flex flex-col gap-3 flex-1 overflow-y-auto pr-1">
+<!-- Card -->
+<article class="bg-warm-canvas/50 border border-soft-rule rounded-lg p-3 cursor-grab hover:border-pencil-rule transition-colors">
+<h3 class="text-sm font-medium text-charcoal-ink mb-3 leading-snug">消息已读回执</h3>
+<div class="flex justify-between items-center text-faded-annotation font-mono text-[11px]">
+<span class="flex items-center gap-1"><span class="material-symbols-outlined text-[12px]">calendar_today</span> Oct 12</span>
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[14px]">chat_bubble</span>
+</div>
+</div>
+</article>
+<!-- Card -->
+<article class="bg-warm-canvas/50 border border-soft-rule rounded-lg p-3 cursor-grab hover:border-pencil-rule transition-colors">
+<h3 class="text-sm font-medium text-charcoal-ink mb-3 leading-snug">WebSocket 压测脚本</h3>
+<div class="flex justify-between items-center text-faded-annotation font-mono text-[11px]">
+<span>ISSUE-21</span>
+</div>
+</article>
+</div>
+</section>
+<!-- Divider -->
+<div class="w-[1px] bg-soft-rule h-full shrink-0"></div>
+<!-- 进行中 Column -->
+<section class="w-[280px] flex flex-col shrink-0 relative">
+<header class="flex justify-between items-center mb-4 text-sm font-medium border-b border-terracotta-signal/30 pb-2">
+<div class="flex items-center gap-2 text-charcoal-ink">
+<span class="w-2 h-2 rounded-full bg-terracotta-signal/80"></span>
+                            进行中 <span class="font-mono text-faded-annotation text-[10px] bg-warm-canvas px-1.5 rounded">3</span>
+</div>
+<button class="text-graphite-text hover:text-charcoal-ink">
+<span class="material-symbols-outlined text-[18px]">add</span>
+</button>
+</header>
+<div class="flex flex-col gap-3 flex-1 overflow-y-auto pr-1 relative">
+<!-- Selected Card -->
+<article class="bg-signal-wash border-2 border-terracotta-signal rounded-lg p-3 cursor-grab relative z-20">
+<h3 class="text-sm font-medium text-charcoal-ink mb-3 leading-snug">联调消息发送接口</h3>
+<div class="flex justify-between items-center text-terracotta-signal/80 font-mono text-[11px]">
+<span class="flex items-center gap-1 font-medium"><span class="material-symbols-outlined text-[14px]">checklist</span> 2/4</span>
+<div class="flex items-center gap-2">
+<span class="flex items-center gap-0.5"><span class="material-symbols-outlined text-[12px]">chat_bubble</span> 2</span>
+<img class="w-4 h-4 rounded-full border border-raised-paper" data-alt="A small circular avatar of a developer." src="https://lh3.googleusercontent.com/aida-public/AB6AXuDV9JSclU_822jwVzwpQMFl_X5ICwVZGsFYeF8fazZy8xkWtbw0LWHwO7NB0gtCBnxQcZUdAduQtmNRj4o7_y-O0uA35pgg-TBRktWYD4heVW_SbPRXIbBzgbcXvV7qrDLa-kVyJ8xdI4DkLmlEXEF3Z17OHyCJQnL2woc3blF6AK5f7CHS8AuY-IklHhKaZKagq7Fsq1Hy7Y_DSdrX8FOqmD5srp5BE5mYZprFcd-0lCEbqrGzj3qSH3YgIT4gQDXmDd6g6k_oA2U"/>
+</div>
+</div>
+<!-- Connection trace to inspector -->
+<div class="flow-trace hidden lg:block"></div>
+</article>
+<!-- Insertion Line (Target for Drag) -->
+<div class="w-full h-[2px] bg-terracotta-signal rounded-full relative my-1">
+<div class="absolute left-[-4px] top-[-3px] w-2 h-2 rounded-full border-2 border-terracotta-signal bg-raised-paper"></div>
+</div>
+<!-- Dragged Card (Floating state) -->
+<article class="bg-raised-paper border border-pencil-rule rounded-lg p-3 cursor-grabbing drag-lift absolute top-[110px] w-[calc(100%-4px)] z-30 opacity-95">
+<h3 class="text-sm font-medium text-charcoal-ink mb-3 leading-snug">会话列表虚拟滚动</h3>
+<div class="flex justify-between items-center text-faded-annotation font-mono text-[11px]">
+<span class="flex items-center gap-1"><span class="material-symbols-outlined text-[12px]">calendar_today</span> Oct 14</span>
+<img class="w-4 h-4 rounded-full" data-alt="A small circular avatar of a designer." src="https://lh3.googleusercontent.com/aida-public/AB6AXuD-xaPaEpETG7f36qTJ-w9Lmf7hkvOxl8AKCIRLI20H5zAmzvEsue6QSiRAdacGw8o0BJBNEiyvmLcUeBdazcbYlCXtVdr-MWC4ZajUmR_UO8LjsIJtt_zU1i0XnqHe8266b4Be04FsI7zrkUlF0_TNlkbWgCxytVP7Ux8JEiJzmE47IczIDzhjuCOPegLuEpYW51Fg6bNazMxHbHjmMctY3xj0Xdx9x9UW8k4ll8pShb3ilJNbfdbmCD3FZtu2E2O2BZoRFFmKao4"/>
+</div>
+</article>
+<!-- Card -->
+<article class="bg-warm-canvas/50 border border-soft-rule rounded-lg p-3 cursor-grab hover:border-pencil-rule transition-colors mt-20">
+<h3 class="text-sm font-medium text-charcoal-ink mb-3 leading-snug">修复登录页样式错乱</h3>
+<div class="flex justify-between items-center text-faded-annotation font-mono text-[11px]">
+<span class="text-terracotta-signal">BUG</span>
+</div>
+</article>
+</div>
+</section>
+<!-- Divider -->
+<div class="w-[1px] bg-soft-rule h-full shrink-0"></div>
+<!-- 已完成 Column -->
+<section class="w-[280px] flex flex-col shrink-0">
+<header class="flex justify-between items-center mb-4 text-sm font-medium border-b border-soft-rule pb-2">
+<div class="flex items-center gap-2 text-graphite-text">
+                            已完成 <span class="font-mono text-faded-annotation text-[10px] bg-warm-canvas px-1.5 rounded">2</span>
+</div>
+</header>
+<div class="flex flex-col gap-3 flex-1 overflow-y-auto pr-1 opacity-70">
+<!-- Completed Card -->
+<article class="bg-warm-canvas/30 border border-transparent rounded-lg p-3">
+<h3 class="text-sm font-medium text-graphite-text line-through mb-3 leading-snug">登录鉴权接口</h3>
+<div class="flex justify-between items-center text-faded-annotation font-mono text-[11px]">
+<span class="flex items-center gap-1 text-[#4CAF50]"><span class="material-symbols-outlined text-[14px]">done_all</span></span>
+</div>
+</article>
+<!-- Completed Card -->
+<article class="bg-warm-canvas/30 border border-transparent rounded-lg p-3">
+<h3 class="text-sm font-medium text-graphite-text line-through mb-3 leading-snug">聊天窗口气泡组件</h3>
+<div class="flex justify-between items-center text-faded-annotation font-mono text-[11px]">
+<span class="flex items-center gap-1 text-[#4CAF50]"><span class="material-symbols-outlined text-[14px]">done_all</span></span>
+</div>
+</article>
+</div>
+</section>
+</div>
+</main>
+</div>
+<!-- Context Inspector (Right Sidebar) -->
+<aside class="hidden lg:flex w-[320px] bg-raised-paper border-l border-pencil-rule flex-col h-full shrink-0 z-40 transform translate-x-0 transition-transform duration-200">
+<!-- Header -->
+<header class="flex items-center justify-between px-6 py-5 border-b border-soft-rule shrink-0">
+<div class="flex items-center gap-2 text-faded-annotation font-mono text-xs">
+<span>AI 客服</span>
+<span class="material-symbols-outlined text-[14px]">chevron_right</span>
+<span>ISSUE-22</span>
+</div>
+<div class="flex items-center gap-2">
+<button class="text-graphite-text hover:text-charcoal-ink p-1">
+<span class="material-symbols-outlined text-[18px]">more_horiz</span>
+</button>
+<button class="text-graphite-text hover:text-charcoal-ink p-1">
+<span class="material-symbols-outlined text-[18px]">close</span>
+</button>
+</div>
+</header>
+<!-- Body -->
+<div class="flex-1 overflow-y-auto px-6 py-6 pb-20">
+<!-- Title -->
+<h2 class="text-section-title text-charcoal-ink mb-6">联调消息发送接口</h2>
+<!-- Properties Grid -->
+<div class="grid grid-cols-[100px_1fr] gap-y-4 text-sm mb-8">
+<div class="text-graphite-text">状态</div>
+<div class="flex items-center gap-2">
+<span class="w-2 h-2 rounded-full bg-terracotta-signal"></span>
+                    进行中
+                </div>
+<div class="text-graphite-text">负责人</div>
+<div class="flex items-center gap-2">
+<img class="w-5 h-5 rounded-full" data-alt="A small circular avatar of an Asian male developer in a quiet setting." src="https://lh3.googleusercontent.com/aida-public/AB6AXuD9vjUuFlFYai6dzi00DoYBdRbRbp_0Z6hsnio9BTJKSKi2w1-C3bQtVSGMe6hwumbY5ppyWcST9sVL2QfhVdVqFL9FavNPRhXZP3dd76CWbd3eiVwbifSB6H73S4cBCWquuD-NpB3vZfyMElYZKwrOGUiwCbyxNEI2NDN8MGSRZpVTD53HhZYOmsbwGn41miSxwomExAXyaKWYJNW3g5L5AEH69xhATG1ivNJ7LOq3Rnt4-0ovDOvMYMNFNCKof3qkfKNerEjiDU8"/>
+<span>Chen Y.</span>
+</div>
+<div class="text-graphite-text">截止日期</div>
+<div class="flex items-center gap-1 font-mono text-charcoal-ink">
+<span class="material-symbols-outlined text-[16px] text-graphite-text">calendar_today</span>
+                    Oct 15, 2023
+                </div>
+<div class="text-graphite-text">优先级</div>
+<div>High</div>
+</div>
+<!-- Description (Empty State look) -->
+<div class="mb-8">
+<h3 class="text-sm font-medium text-graphite-text mb-2">描述</h3>
+<p class="text-faded-annotation text-sm italic">暂无详细描述... 添加描述。</p>
+</div>
+<!-- Subtasks -->
+<div class="mb-8">
+<div class="flex items-center justify-between mb-3">
+<h3 class="text-sm font-medium text-charcoal-ink">子任务</h3>
+<span class="font-mono text-xs text-graphite-text">2/4</span>
+</div>
+<div class="w-full bg-soft-rule h-1 rounded-full mb-4 overflow-hidden">
+<div class="bg-terracotta-signal h-full w-[50%]"></div>
+</div>
+<ul class="flex flex-col gap-2 text-sm">
+<li class="flex items-start gap-2 text-graphite-text line-through opacity-70">
+<span class="material-symbols-outlined text-[18px] mt-0.5 text-[#4CAF50]">check_box</span>
+                        设计数据结构
+                    </li>
+<li class="flex items-start gap-2 text-graphite-text line-through opacity-70">
+<span class="material-symbols-outlined text-[18px] mt-0.5 text-[#4CAF50]">check_box</span>
+                        编写后端接口逻辑
+                    </li>
+<li class="flex items-start gap-2 text-charcoal-ink">
+<span class="material-symbols-outlined text-[18px] mt-0.5 text-graphite-text">check_box_outline_blank</span>
+                        前端联调与错误处理
+                    </li>
+<li class="flex items-start gap-2 text-charcoal-ink">
+<span class="material-symbols-outlined text-[18px] mt-0.5 text-graphite-text">check_box_outline_blank</span>
+                        编写单元测试
+                    </li>
+</ul>
+</div>
+<hr class="border-t border-soft-rule my-6"/>
+<!-- Comments -->
+<div>
+<h3 class="text-sm font-medium text-charcoal-ink mb-4 flex items-center gap-2">
+                    评论 <span class="font-mono text-xs text-faded-annotation bg-warm-canvas px-1.5 py-0.5 rounded">2</span>
+</h3>
+<div class="flex flex-col gap-5">
+<div class="flex gap-3">
+<img class="w-6 h-6 rounded-full shrink-0" data-alt="Avatar of a designer." src="https://lh3.googleusercontent.com/aida-public/AB6AXuAD9JCjci9Go3wDH4U6qomPmu5ke8FTkCCWDk7L7VaE5UExX6Doun5qANsBtHKLBelhLNs0RKvoMhMP1hQjeDOGmfRYYNVRyUFvrVUG8eqYvcnn69r-pnivnsWdbH2Lsoy2ERwf-bQlUEgLahzRQ3aXsDQGlB4UYH7ou4lZ-_kgGL2zBIdFyQO7SD6zEOSO103VmWvilgfFJU9x_NKJy8q1XOfLJUtFi1UUzWULUWL0mGutqf4V2ZFYniQWXjUxCbFUBRU8pXCpGxQ"/>
+<div>
+<div class="flex items-baseline gap-2 mb-1">
+<span class="text-xs font-medium text-charcoal-ink">Lin M.</span>
+<span class="text-[10px] font-mono text-faded-annotation">昨天 14:30</span>
+</div>
+<p class="text-sm text-graphite-text">接口文档更新了，注意看下返回体里的 `msgId` 字段格式。</p>
+</div>
+</div>
+<div class="flex gap-3">
+<img class="w-6 h-6 rounded-full shrink-0" data-alt="Avatar of a developer." src="https://lh3.googleusercontent.com/aida-public/AB6AXuAXj12uL1UckwTkuJijilwB-lbGmBfJ-NJhIWKvpfD-BDFFAzmfSePur3Faiu5VszbsA3QwQ_8M5-BeWa-z03tZ9bdmaqOuaFv-KR87A8XSBGtkYS2NzI7RUJf2Z5Hk5y7fJbuy8B_c1nu54rhxhHLJX9rCbdCQU6CXfPm1iUaSOwQRJKU8DCeE1BTei0tDYNFhhgxaejHId4HiW57ZKU_oNh-aqpfpUTZJv9VgjSG2otGP7YKVDDbbtgBcrn-j1VaYC2yIw1Be3UQ"/>
+<div>
+<div class="flex items-baseline gap-2 mb-1">
+<span class="text-xs font-medium text-charcoal-ink">Chen Y.</span>
+<span class="text-[10px] font-mono text-faded-annotation">今天 09:15</span>
+</div>
+<p class="text-sm text-graphite-text">收到了，今天下午搞定。</p>
+</div>
+</div>
+</div>
+</div>
+</div>
+<!-- Footer Actions -->
+<footer class="p-4 border-t border-soft-rule bg-raised-paper mt-auto shrink-0 flex items-center justify-between">
+<div class="flex items-center gap-2 text-xs text-graphite-text hover:text-charcoal-ink cursor-pointer transition-colors">
+<span class="material-symbols-outlined text-[16px]">sync</span>
+                Sync with Personal To-Do
+            </div>
+</footer>
+</aside>
+</body></html>
