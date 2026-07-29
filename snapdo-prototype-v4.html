@@ -215,8 +215,6 @@ input{font-family:inherit}
 .task.done .cb svg{opacity:1;transform:scale(1)}
 .task.done .tt{text-decoration:line-through;color:var(--t3)}
 .task .tt{font-size:13.5px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.task .hot{width:6px;height:6px;border-radius:50%;background:var(--red);flex-shrink:0;animation:hotPulse 2.2s infinite}
-@keyframes hotPulse{0%,100%{box-shadow:0 0 0 0 rgba(229,72,77,.35)}55%{box-shadow:0 0 0 5px rgba(229,72,77,0)}}
 .task .dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
 .task .due{font-size:11.5px;color:var(--t3);flex-shrink:0;display:inline-flex;align-items:center;gap:4px}
 .task .due svg{width:12px;height:12px}
@@ -1366,7 +1364,7 @@ button,input,textarea,select{font-synthesis:none}
   .insight-tabs button{flex:1;white-space:nowrap}
 }
 </style>
-<link rel="stylesheet" href="fastflow-v8.css?v=20260728-drag11">
+<link rel="stylesheet" href="fastflow-v8.css?v=20260729-ui1">
 </head>
 <body>
 
@@ -1464,7 +1462,7 @@ button,input,textarea,select{font-synthesis:none}
       <div class="input-row">
         <span class="brand-badge"><svg><use href="#i-zap"/></svg></span>
         <input id="qp-input" placeholder="记下一件事…  #项目 @成员 !优先级 ^日期 · / 命令" autocomplete="off">
-        <button class="target-chip" id="targetChip" title="Tab 切换落点"><span id="targetText">收件箱</span><span class="swap">⇄ Tab</span></button>
+        <button class="target-chip" id="targetChip" title="Tab 切换落点"><span id="targetText">未归类待办</span><span class="swap">⇄ Tab</span></button>
         <button class="search-trigger" id="searchTrigger" title="搜索 Ctrl+K"><svg class="ic sm"><use href="#i-search"/></svg><span>搜索</span><kbd>⌘K</kbd></button>
       </div>
       <div class="parse-row" id="parseRow"></div>
@@ -1767,7 +1765,8 @@ function repairState(raw,{restoreLegacyEmpty=true}={}){
     ||state.projects.find(p=>p.team&&!p.archived);
   state.ui.boardProj=activeBoard?activeBoard.id:null;
   if(state.ui.bookScope!=='me'&&!projectIds.has(state.ui.bookScope))state.ui.bookScope='me';
-  if(!['today','inbox','all'].includes(state.ui.todoFilter))state.ui.todoFilter='today';
+  if(state.ui.todoFilter==='inbox')state.ui.todoFilter='unassigned';
+  if(!['today','unassigned','all'].includes(state.ui.todoFilter))state.ui.todoFilter='today';
   state.sync={...cloneStatePart(DEFAULT_STATE.sync),...(state.sync&&typeof state.sync==='object'?state.sync:{})};
   state.activity=Array.isArray(state.activity)&&state.activity.length?state.activity:cloneStatePart(DEFAULT_STATE.activity);
   state.meta={...(state.meta&&typeof state.meta==='object'?state.meta:{}),...DEFAULT_STATE.meta};
@@ -1780,6 +1779,69 @@ let loadedState=null;
 try{loadedState=JSON.parse(localStorage.getItem(LS_KEY)||'null')}catch(e){loadedState=null}
 const stateRepair=repairState(loadedState,{restoreLegacyEmpty:true});
 let S=stateRepair.state;
+/* ---------- 展示策略与优先级颜色：本地偏好 + 工作区策略 ---------- */
+const PRIORITY_PALETTE_DEFAULTS=Object.freeze({
+  high:'#b85640',mid:'#9c7854',low:'#5f7465',none:'#6b7280'
+});
+const isHexColor=value=>/^#[0-9a-f]{6}$/i.test(String(value||''));
+function getPriorityPalette(){
+  const saved=S.workspace?.uiPolicy?.priorityPalette||{};
+  return Object.fromEntries(Object.entries(PRIORITY_PALETTE_DEFAULTS).map(([key,fallback])=>[
+    key,isHexColor(saved[key])?saved[key]:fallback
+  ]));
+}
+function priorityColor(priority){return getPriorityPalette()[priority||'none']||PRIORITY_PALETTE_DEFAULTS.none}
+function priorityLabel(priority){return ({high:'高',mid:'中',low:'低'})[priority]||''}
+function priorityTagColor(tagName,task){
+  const tag=(S.tags||[]).find(item=>item.name===tagName);
+  if(tag?.colorMode==='followPriority'&&task)return priorityColor(task.prio);
+  return isHexColor(tag?.color)?tag.color:PRIORITY_PALETTE_DEFAULTS.none;
+}
+function syncPriorityPalette(){
+  const target=$('#popup')||document.documentElement,palette=getPriorityPalette();
+  Object.entries(palette).forEach(([key,color])=>target.style.setProperty(`--priority-${key}`,color));
+}
+function setTaskPriority(task,value){
+  if(!task)return null;
+  task.prio=['high','mid','low'].includes(value)?value:null;
+  syncPriorityPalette();
+  return task.prio;
+}
+function notesIntroPolicy(){
+  const intro=S.workspace?.uiPolicy?.hints?.notesIntro||{};
+  const mode=['dismissible','force','off'].includes(intro.mode)?intro.mode:'dismissible';
+  return {mode,revision:Math.max(1,Number(intro.revision)||1)};
+}
+function shouldShowNotesIntro(){
+  const policy=notesIntroPolicy();
+  if(policy.mode==='off')return false;
+  if(policy.mode==='force')return true;
+  const dismissed=S.settings?.dismissedHints?.notesIntro;
+  return !dismissed||dismissed.revision!==policy.revision;
+}
+function dismissNotesIntro(){
+  const policy=notesIntroPolicy();
+  if(policy.mode!=='dismissible')return;
+  S.settings.dismissedHints={...(S.settings.dismissedHints||{}),notesIntro:{revision:policy.revision,dismissedAt:new Date().toISOString()}};
+  save();
+  const head=$('#notesIntro');
+  if(head){head.classList.add('is-leaving');setTimeout(()=>window.snapdoRenderNotes?.(),160)}
+  else window.snapdoRenderNotes?.();
+}
+function resetNotesIntroDismissal(){
+  if(S.settings?.dismissedHints){delete S.settings.dismissedHints.notesIntro;save()}
+  window.snapdoRenderNotes?.();
+}
+function setNotesIntroMode(mode){
+  const next=['dismissible','force','off'].includes(mode)?mode:'dismissible';
+  S.workspace=S.workspace||{id:'main',name:'快流团队空间'};
+  S.workspace.uiPolicy=S.workspace.uiPolicy||{};
+  S.workspace.uiPolicy.hints=S.workspace.uiPolicy.hints||{};
+  const current=S.workspace.uiPolicy.hints.notesIntro||{};
+  S.workspace.uiPolicy.hints.notesIntro={...current,mode:next,revision:Math.max(1,Number(current.revision)||1)};
+  save();window.snapdoRenderNotes?.();
+}
+window.FastFlowUI={getPriorityPalette,priorityColor,priorityTagColor,syncPriorityPalette,setTaskPriority,notesIntroPolicy,shouldShowNotesIntro,dismissNotesIntro,resetNotesIntroDismissal,setNotesIntroMode};
 function inferActivityType(action=''){
   if(/闪念|笔记/.test(action))return'note';
   if(/账单|记账|流水/.test(action))return'bill';
@@ -1822,12 +1884,14 @@ function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show'
 function taskRow(t){
   const p=proj(t.proj);
   const over=isOverdue(t.due)&&!t.done;
+  const priority=priorityColor(t.prio);
+  const priorityText=priorityLabel(t.prio);
   const acts=t.column
     ?`<button class="act-btn" data-act="goboard">${ic('i-upright','ic sm')}${t.proj} 看板</button>`
     :`<button class="act-btn" data-act="toboard">${ic('i-kanban','ic sm')}送看板</button>`;
   return `<div class="task ${t.done?'done':''}" data-id="${t.id}">
     <span class="cb">${ic('i-check')}</span>
-    ${t.prio==='high'&&!t.done?'<span class="hot"></span>':''}
+    ${priorityText&&!t.done?`<span class="task-priority-chip p-${t.prio}" style="--task-priority:${priority}" title="${priorityText}优先级">${priorityText}</span>`:''}
     <span class="tt">${esc(t.title)}</span>
     ${p?`<span class="dot" style="background:${p.color}" title="${esc(p.name)}"></span>`:''}
     ${t.due?`<span class="due ${over?'over':''}">${ic('i-cal')}${relDate(t.due)}</span>`:''}
@@ -1850,10 +1914,10 @@ function renderTodo(animate){
       +(nodue.length?`<div class="t-group">无日期</div>`+nodue.map(taskRow).join(''):'')
       +(doneToday.length?`<div class="t-group">已完成</div>`+doneToday.map(taskRow).join(''):'');
     if(!today.length&&!overdue.length&&!nodue.length)html=`<div class="todo-empty">今日已清空<br><span style="font-size:11px">在上方输入框随手记一件吧</span></div>`+html;
-  }else if(f==='inbox'){
-    const items=mine.filter(t=>!t.done&&!t.proj);
-    html=`<div class="t-group">收件箱 <span class="cnt">${items.length}</span></div>`
-      +(items.length?items.map(taskRow).join(''):`<div class="todo-empty">收件箱是空的</div>`);
+  }else if(f==='unassigned'){
+    const items=mine.filter(t=>!t.done&&!t.proj&&!t.archived);
+    html=`<div class="t-group">未归类任务 <span class="cnt">${items.length}</span></div>`
+      +(items.length?items.map(taskRow).join(''):`<div class="todo-empty">没有未归类任务<br><span style="font-size:11px">已确认要做的个人任务会暂存在这里</span></div>`);
   }else{
     const open=mine.filter(t=>!t.done).sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999'));
     const done=mine.filter(t=>t.done);
@@ -1870,7 +1934,7 @@ function renderTodo(animate){
     if(act)act.addEventListener('click',e=>{e.stopPropagation();
       act.dataset.act==='toboard'?sendToBoard(id):goBoard(id)});
   });
-  $('#todoFilterPill').innerHTML=({today:'今天',inbox:ic('i-inbox','ic sm')+' 收件箱',all:'全部'})[f]+' <span class="arrow">▾</span>';
+  $('#todoFilterPill').innerHTML=({today:'今天',unassigned:ic('i-inbox','ic sm')+' 未归类',all:'全部'})[f]+' <span class="arrow">▾</span>';
   const openToday=mine.filter(t=>!t.done&&t.due&&t.due<=TODAY).length;
   const doneToday=mine.filter(t=>t.done&&t.doneAt===TODAY).length;
   $('#footStat').textContent=mode==='todo'?`今天 ${doneToday}/${doneToday+openToday}`:'';
@@ -1893,8 +1957,9 @@ function cardHtml(t){
   const over=isOverdue(t.due)&&!t.done;
   const subTotal=t.subs.length,subDone=t.subs.filter(s=>s.done).length;
   const mem=[t.assignee,...(t.collab||[])].filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i);
-  return `<div class="kcard ${t.done?'done':''} ${t.prio?'p-'+t.prio:''}" draggable="true" data-id="${t.id}">
-    <div class="kcard-head"><div class="kt">${esc(t.title)} ${/bug|错|崩|fix/i.test(t.title)?'<span class="tag bug">Bug</span>':''}</div></div>
+  const priorityText=priorityLabel(t.prio);
+  return `<div class="kcard ${t.done?'done':''} ${t.prio?'p-'+t.prio:''}" draggable="true" data-id="${t.id}" style="--task-priority:${priorityColor(t.prio)}">
+    <div class="kcard-head"><div class="kt">${esc(t.title)} ${/bug|错|崩|fix/i.test(t.title)?'<span class="tag bug">Bug</span>':''}</div>${priorityText?`<span class="kcard-priority" title="${priorityText}优先级">${priorityText}</span>`:''}</div>
     ${subTotal?`<div class="ksub"><span class="bar"><i style="width:${subDone/subTotal*100}%"></i></span>${subDone}/${subTotal}</div>`:''}
     <div class="kfoot">
       ${t.due?`<span class="${over?'over':''}">${ic('i-cal')}${relDate(t.due)}</span>`:''}
@@ -2045,7 +2110,7 @@ function renderDetail(){
   const srcHtml=t.column
     ?`<span class="dot" style="background:${p?p.color:'#999'}"></span>来自看板 <b>${p?esc(p.name):''} · ${COL_NAME[t.column]}</b><span class="synced">${ic('i-check')}已与待办同步</span>`
     :(p?`<span class="dot" style="background:${p.color}"></span>个人项目 <b>${esc(p.name)}</b>`
-       :`${ic('i-inbox','ic sm')}收件箱 · 仅自己可见`);
+       :`${ic('i-inbox','ic sm')}未归类任务 · 尚未安排到项目`);
   const asg=member(t.assignee);
   const subDone=t.subs.filter(s=>s.done).length;
   $('#detailPanel').innerHTML=`
@@ -2054,7 +2119,7 @@ function renderDetail(){
     <div class="d-src">${srcHtml}</div>
     <div class="d-props">
       <button class="prop-pill" id="dDue">${ic('i-cal','ic sm')} <b>${t.due?relDate(t.due):'无日期'}</b></button>
-      <button class="prop-pill" id="dPrio">${ic('i-flag','ic sm')} <b>${({high:'高',mid:'中',low:'低'})[t.prio]||'无优先级'}</b></button>
+      <button class="prop-pill priority-pill ${t.prio?'has-priority':''}" id="dPrio" style="--priority-color:${priorityColor(t.prio)}">${ic('i-flag','ic sm')} <b>${({high:'高',mid:'中',low:'低'})[t.prio]||'无优先级'}</b></button>
       <button class="prop-pill" id="dAsg">${ic('i-user','ic sm')} <b>${asg?asg.name:'未指派'}</b></button>
     </div>
     <div class="d-sec">
@@ -2106,8 +2171,8 @@ function renderDetail(){
     {label:'下周（+7天）',pick:()=>{t.due=D(7)}},{label:'清除日期',pick:()=>{t.due=null}},
   ],()=>{recordActivity('更新截止日期',`${t.title} · ${t.due?relDate(t.due):'无日期'}`,'task');save();renderDetail();renderTodo();renderBoard()});
   $('#dPrio').onclick=e=>showDropdown(e.currentTarget,[
-    {label:'⚑ 高',pick:()=>{t.prio='high'}},{label:'⚑ 中',pick:()=>{t.prio='mid'}},
-    {label:'⚑ 低',pick:()=>{t.prio='low'}},{label:'无优先级',pick:()=>{t.prio=null}},
+    {label:'⚑ 高',pick:()=>setTaskPriority(t,'high')},{label:'⚑ 中',pick:()=>setTaskPriority(t,'mid')},
+    {label:'⚑ 低',pick:()=>setTaskPriority(t,'low')},{label:'无优先级',pick:()=>setTaskPriority(t,null)},
   ],()=>{recordActivity('更新优先级',`${t.title} · ${({high:'高',mid:'中',low:'低'})[t.prio]||'无优先级'}`,'task');save();renderDetail();renderTodo();renderBoard()});
   $('#dAsg').onclick=e=>showDropdown(e.currentTarget,
     S.members.map(m=>({label:m.name+(m.id===S.me?'（我）':''),pick:()=>{t.assignee=m.id}})),
@@ -2364,7 +2429,7 @@ function renderTarget(){
   if(!featureEnabled('kanban'))targetProj=false;
   const p=proj(S.ui.boardProj);
   if(targetProj){targetText.innerHTML=(p?(`${ic('i-kanban','ic sm')} `+esc(p.name)):(ic('i-kanban','ic sm')+' 看板'));targetChip.classList.add('proj')}
-  else{targetText.innerHTML=ic('i-inbox','ic sm')+' 收件箱';targetChip.classList.remove('proj')}
+  else{targetText.innerHTML=ic('i-inbox','ic sm')+' 未归类待办';targetChip.classList.remove('proj')}
 }
 targetChip.setAttribute('aria-hidden','true');
 
@@ -2439,7 +2504,7 @@ qpInput.addEventListener('input',()=>{
   if(pr){const cls=pr[1]==='高'?'prio-high':(pr[1]==='中'?'prio-mid':'prio-low');
     html+=`<span class="chip ${cls}">⚑ ${pr[1]}</span>`}
   if(du)html+=`<span class="chip due">📅 ${esc(du[1])}</span>`;
-  html+=`<span class="pv-enter">Enter ↵ → ${mode==='kanban'?'当前看板':'收件箱'}</span>`;
+  html+=`<span class="pv-enter">Enter ↵ → ${mode==='kanban'?'当前看板':'未归类待办'}</span>`;
   if(bill)html=`<span class="chip proj" id="typeChip" style="cursor:pointer" title="点我按账单创建">${ic('i-todo','ic sm')} 任务 ⇄</span>`+html;
   parseRow.innerHTML=html;parseRow.classList.add('show');
   if(bill)$('#typeChip').onclick=()=>{forceType=null;qpInput.dispatchEvent(new Event('input'))};
@@ -2510,8 +2575,8 @@ function createBill(b){
   renderAll();
   toast(`已记 ${b.dir==='in'?'+':'-'}¥${fmtAmt(b.amount)} · ${projId?proj(projId).name:'个人账'}`);
 }
-function renderBookStats(list,mList,scope){
-  const box=$('#billStats');if(!statOpen)return;
+function renderBookStats(list,mList,scope,box=$('#billStats')){
+  if(!box||(!statOpen&&box.id==='billStats'))return;
   const outBills=mList.filter(b=>b.dir==='out'),inBills=mList.filter(b=>b.dir==='in');
   const out=outBills.reduce((a,b)=>a+b.amount,0),inc=inBills.reduce((a,b)=>a+b.amount,0);
   const activeDays=Math.max(1,new Set(outBills.map(b=>b.date)).size);
@@ -2585,7 +2650,7 @@ function renderBookStats(list,mList,scope){
     <div class="insight-metrics">${metrics.map(([key,value])=>`<div class="insight-metric"><div class="k">${key}</div><div class="v">${value}</div></div>`).join('')}</div>
     <div class="insight-body">${body||'<div class="insight-empty">当前维度还没有数据</div>'}</div>`;
   box.querySelectorAll('[data-stat-dim]').forEach(btn=>btn.onclick=()=>{
-    statDimension=btn.dataset.statDim;renderBookStats(list,mList,scope);
+    statDimension=btn.dataset.statDim;renderBookStats(list,mList,scope,box);
   });
 }
 function renderBooks(animate){
@@ -2648,7 +2713,7 @@ function createFromInput(v){
   S.tasks.push(task);recordActivity(toBoard?'创建看板卡片':'创建待办',title,toBoard?'kanban':'task');save();
   qpInput.value='';parseRow.classList.remove('show');
   renderAll();
-  toast(toBoard?`已创建并送入「${boardProject.name}」看板`:'已记入收件箱');
+  toast(toBoard?`已创建并送入「${boardProject.name}」看板`:'已添加到未归类待办');
 }
 function runCommand(v){
   const cmd=v.slice(1).toLowerCase();
@@ -2819,7 +2884,7 @@ $('#todoFilterPill').addEventListener('click',e=>{
   const f=S.ui.todoFilter;
   showDropdown(e.currentTarget,[
     {label:`今天 ${f==='today'?'✓':''}`,pick:()=>{S.ui.todoFilter='today'}},
-    {label:`收件箱 ${f==='inbox'?'✓':''}`,pick:()=>{S.ui.todoFilter='inbox'}},
+    {label:`未归类 ${f==='unassigned'?'✓':''}`,pick:()=>{S.ui.todoFilter='unassigned'}},
     {label:`全部 ${f==='all'?'✓':''}`,pick:()=>{S.ui.todoFilter='all'}},
   ],()=>{save();renderTodo()});
 });
@@ -3197,7 +3262,7 @@ setTimeout(updateSegInd,160);
   function closeSearch(){$('#searchLayer').classList.remove('open')}
   function renderSearch(q){
     q=q.trim().toLowerCase();const out=[];
-    if(featureEnabled('todo')||featureEnabled('kanban'))S.tasks.filter(t=>!t.archived&&(featureEnabled('todo')||!!t.column)&&( !q||[t.title,...(t.tags||[]),...(t.comments||[]).map(c=>c.text)].join(' ').toLowerCase().includes(q))).slice(0,8).forEach(t=>out.push({type:'任务',title:t.title,meta:`${t.done?'已完成':'待办'} · ${t.proj?((proj(t.proj)||{}).name||'项目'):'收件箱'}`,open:()=>{closeSearch();setMode(featureEnabled('todo')?'todo':'kanban');openDetail(t.id)}}));
+    if(featureEnabled('todo')||featureEnabled('kanban'))S.tasks.filter(t=>!t.archived&&(featureEnabled('todo')||!!t.column)&&( !q||[t.title,...(t.tags||[]),...(t.comments||[]).map(c=>c.text)].join(' ').toLowerCase().includes(q))).slice(0,8).forEach(t=>out.push({type:'任务',title:t.title,meta:`${t.done?'已完成':'待办'} · ${t.proj?((proj(t.proj)||{}).name||'项目'):'未归类任务'}`,open:()=>{closeSearch();setMode(featureEnabled('todo')?'todo':'kanban');openDetail(t.id)}}));
     if(featureEnabled('notes'))(S.notes||[]).filter(n=>!q||[n.content,...(n.tags||[])].join(' ').toLowerCase().includes(q)).slice(0,6).forEach(n=>out.push({type:'闪念',title:n.content,meta:`${n.status==='inbox'?'待整理':n.status==='archived'?'已归档':'已流转'} · ${(n.createdAt||'').slice(0,10)}`,open:()=>{closeSearch();window.snapdoOpenNote&&window.snapdoOpenNote(n.id)}}));
     if(featureEnabled('kanban'))S.projects.filter(p=>!q||p.name.toLowerCase().includes(q)).slice(0,5).forEach(p=>out.push({type:'项目',title:p.name,meta:p.team?'团队项目':'个人项目',open:()=>{closeSearch();if(p.team){S.ui.boardProj=p.id;setMode('kanban')}}}));
     if(featureEnabled('books'))S.bills.filter(b=>!q||`${b.title} ${b.cat} ${b.amount}`.toLowerCase().includes(q)).slice(0,5).forEach(b=>out.push({type:'账单',title:b.title,meta:`${b.dir==='in'?'+':'−'}${fmtAmt(b.amount)} · ${b.date}`,open:()=>{closeSearch();setMode('books')}}));
@@ -3295,10 +3360,12 @@ setTimeout(updateSegInd,160);
         </div>${n.pinned?`<span class="note-pin">${ic('i-pin','ic')}</span>`:''}
       </div>`;
     });
-    page.innerHTML=`<div class="notes-head"><div><div class="eyebrow">Capture / Flow</div><h2>闪念箱</h2><p>先接住想法，再决定它应该流向哪里。</p></div><div class="notes-head-actions"><button class="notes-capture" id="noteCaptureBtn">${ic('i-plus','ic sm')}记一条</button></div></div>
+    const intro=shouldShowNotesIntro(),policy=notesIntroPolicy();
+    page.innerHTML=`${intro?`<div class="notes-head page-hint" id="notesIntro"><div class="notes-head-copy"><div class="eyebrow">闪念 · 捕捉与流转</div><h2>闪念箱</h2><p>先接住想法，再决定它应该流向哪里。</p></div><div class="notes-head-actions"><button class="notes-capture" id="noteCaptureBtn">${ic('i-plus','ic sm')}记一条</button>${policy.mode==='dismissible'?`<button class="notes-intro-close" id="notesIntroClose" aria-label="关闭闪念箱介绍" title="下次不再显示">${ic('i-x','ic sm')}</button>`:''}</div></div>`:''}
       <div class="notes-list">${rows||`<div class="notes-empty"><span class="empty-icon">${ic('i-spark','ic')}</span><b>闪念箱已经整理干净</b>直接输入想法并按 Enter 接住它。</div>`}</div>`;
     page.querySelectorAll('[data-note]').forEach(row=>row.onclick=()=>openNoteDetail(+row.dataset.note));
-    $('#noteCaptureBtn').onclick=()=>{qpInput.placeholder='写下此刻的想法…  Enter 保存为闪念';qpInput.focus()};
+    $('#noteCaptureBtn')?.addEventListener('click',()=>{qpInput.placeholder='写下此刻的想法…  Enter 保存为闪念';qpInput.focus()});
+    $('#notesIntroClose')?.addEventListener('click',dismissNotesIntro);
     updateNotesBadge();
   }
   window.snapdoRenderNotes=renderNotes;
@@ -3553,6 +3620,6 @@ setTimeout(updateSegInd,160);
   safeStorageRemove(sessionStorage,RECOVERY_SESSION_KEY);
 })();
 </script>
-<script src="fastflow-v8.js?v=20260728-drag11"></script>
+<script src="fastflow-v8.js?v=20260729-ui1"></script>
 </body>
 </html>

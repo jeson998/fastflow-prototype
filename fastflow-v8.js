@@ -14,7 +14,9 @@
   ];
   const REVIEW_COLUMN={k:'review',n:'待验收',c:'#6d7480',wip:3};
   const TAG_COLORS=['#d16a49','#c48b3f','#83955f','#5f7465','#5f7f99','#6f6f95','#8a6f91','#9a7d5b','#6b7280','#a96060'];
-  const CARD_COLORS=['#d16a49','#c48b3f','#83955f','#5f7465','#5f7f99','#6f6f95','#8a6f91','#9a7d5b'];
+  const PRIORITY_COLORS={high:'#b85640',mid:'#9c7854',low:'#5f7465',none:'#6b7280'};
+  const PRIORITY_KEYS=['high','mid','low','none'];
+  const validHex=value=>/^#[0-9a-f]{6}$/i.test(String(value||''));
   const FF_LANGUAGES=[
     {locale:'zh-CN',code:'中',name:'简体中文',secondary:'Chinese',flag:'cn'},
     {locale:'en-US',code:'EN',name:'English',secondary:'English',flag:'us'},
@@ -66,14 +68,28 @@
   };
 
   function normalize(){
-    S.meta=S.meta||{};S.meta.schemaVersion=11;S.meta.product='FastFlow';
+    S.meta=S.meta||{};S.meta.schemaVersion=12;S.meta.product='FastFlow';
     S.workspace={id:'main',name:'快流团队空间',...(S.workspace||{})};
+    const uiPolicy=S.workspace.uiPolicy&&typeof S.workspace.uiPolicy==='object'?S.workspace.uiPolicy:{};
+    const hints=uiPolicy.hints&&typeof uiPolicy.hints==='object'?uiPolicy.hints:{};
+    const notesIntro=hints.notesIntro&&typeof hints.notesIntro==='object'?hints.notesIntro:{};
+    const priorityPalette=uiPolicy.priorityPalette&&typeof uiPolicy.priorityPalette==='object'?uiPolicy.priorityPalette:{};
+    S.workspace.uiPolicy={...uiPolicy,
+      hints:{...hints,notesIntro:{...notesIntro,mode:['dismissible','force','off'].includes(notesIntro.mode)?notesIntro.mode:'dismissible',revision:Math.max(1,Number(notesIntro.revision)||1)}},
+      priorityPalette:Object.fromEntries(PRIORITY_KEYS.map(key=>[key,validHex(priorityPalette[key])?priorityPalette[key]:PRIORITY_COLORS[key]]))
+    };
+    S.settings.dismissedHints=S.settings.dismissedHints&&typeof S.settings.dismissedHints==='object'?S.settings.dismissedHints:{};
     S.tags=Array.isArray(S.tags)&&S.tags.length?S.tags:[
       {id:'work',name:'工作',color:'#6b7280'},{id:'important',name:'重要',color:'#d16a49'},
       {id:'feedback',name:'等待反馈',color:'#9a7d5b'},{id:'design',name:'设计',color:'#687268'},
       {id:'dev',name:'开发',color:'#667085'}
     ];
-    S.tags=S.tags.map((tag,i)=>typeof tag==='string'?{id:'tag'+i,name:tag,color:TAG_COLORS[i%TAG_COLORS.length]}:{...tag,id:tag.id||'tag'+i,name:tag.name||`标签 ${i+1}`,color:tag.color||TAG_COLORS[i%TAG_COLORS.length]});
+    S.tags=S.tags.map((tag,i)=>{
+      const value=typeof tag==='string'?{id:'tag'+i,name:tag,color:TAG_COLORS[i%TAG_COLORS.length]}:tag;
+      return {...value,id:value.id||'tag'+i,name:value.name||`标签 ${i+1}`,
+        color:validHex(value.color)?value.color:TAG_COLORS[i%TAG_COLORS.length],
+        colorMode:value.colorMode==='followPriority'?'followPriority':'fixed'};
+    });
     S.customFields=Array.isArray(S.customFields)&&S.customFields.length?S.customFields:[
       {id:'effort',name:'工作量',type:'select',options:['1 点','2 点','3 点','5 点','8 点']},
       {id:'release',name:'目标版本',type:'text',options:[]}
@@ -106,7 +122,7 @@
       t.attachments=Array.isArray(t.attachments)?t.attachments:[];
       t.repeat=t.repeat||'none';t.repeatInterval=Number(t.repeatInterval)||1;
       t.repeatMode=t.repeatMode||'after-complete';
-      t.cardColor=CARD_COLORS.includes(t.cardColor)?t.cardColor:null;
+      if('cardColor' in t)delete t.cardColor;
     });
     S.bills.forEach(b=>{
       b.scopeType=b.scopeType||(b.proj?'project':'personal');
@@ -123,11 +139,7 @@
       if(!S.bills.some(b=>b.id===8801))S.bills.push({id:8801,title:'团队协作工具年度订阅',amount:1288,dir:'out',cat:'工具',proj:null,who:'me',date:D(-2),ts:'15:16',scopeType:'workspace',workspaceId:'main',includeWorkspace:false,account:'团队账户'});
       S.meta.v8DemoEnhanced=true;
     }
-    if(!S.meta.cardColorDemoV1){
-      const demoColors=[[1,CARD_COLORS[0]],[2,CARD_COLORS[4]],[3,CARD_COLORS[2]]];
-      demoColors.forEach(([id,color])=>{const task=S.tasks.find(t=>t.id===id);if(task&&!task.cardColor)task.cardColor=color});
-      S.meta.cardColorDemoV1=true;
-    }
+    delete S.meta.cardColorDemoV1;
     if(!S.meta.ledgerRangeDemoV1){
       const history=[
         {id:8810,title:'客户第二阶段回款',amount:12000,dir:'in',cat:'收入',date:monthDate(-1,8),account:'团队账户'},
@@ -157,6 +169,7 @@
       ...b,id:b.id||`budget-${b.scope}-${b.month}`,total:Math.max(0,Number(b.total)||0),
       categories:Array.isArray(b.categories)?b.categories.filter(c=>c&&c.cat).map(c=>({cat:String(c.cat),amount:Math.max(0,Number(c.amount)||0)})):[]
     }));
+    window.FastFlowUI?.syncPriorityPalette?.();
   }
   normalize();
 
@@ -358,10 +371,9 @@
   const baseCardHtmlFF=cardHtml;
   cardHtml=function(t){
     let html=baseCardHtmlFF(t);
-    const classes=`${t.pinned?' is-pinned':''}${t.favorite?' is-favorite':''}${t.cardColor?' has-card-color':''}`;
+    const classes=`${t.pinned?' is-pinned':''}${t.favorite?' is-favorite':''}`;
     const linkCount=(t.links||[]).length,attachmentCount=(t.attachments||[]).length,resourceCount=linkCount+attachmentCount;
     html=html.replace('<div class="kcard ','<div class="kcard'+classes+' ');
-    if(t.cardColor)html=html.replace(`data-id="${t.id}"`,`data-id="${t.id}" style="--card-accent:${t.cardColor}"`);
     if(resourceCount){
       const resourceLabel=tt(`${attachmentCount} 个附件 · ${linkCount} 个链接`,`${attachmentCount} attachments · ${linkCount} links`);
       html=html.replace('<span class="who">',`<span class="kcard-resource" title="${esc(resourceLabel)}" aria-label="${esc(resourceLabel)}">${ic('i-link')}${resourceCount}</span><span class="who">`);
@@ -509,7 +521,7 @@
   }
 
   function taskOptions(t){
-    return {projects:[{id:'',name:tt('收件箱','Inbox')},...S.projects.filter(p=>!p.archived)],
+    return {projects:[{id:'',name:tt('未归类任务','Unassigned task')},...S.projects.filter(p=>!p.archived)],
       columns:t.proj?[{k:'',n:tt('仅待办','Task only')},{k:'backlog',n:tt('待排期','Unscheduled')},...((proj(t.proj)||{}).columns||[])]:[]};
   }
   function openTaskQuick(id){
@@ -527,7 +539,7 @@
       const p=proj(e.target.value),sel=$('#fqCol');sel.innerHTML=`<option value="">${tt('仅待办','Task only')}</option>${p?`<option value="backlog">${tt('待排期','Unscheduled')}</option>`:''}${p?(p.columns||[]).map(c=>`<option value="${c.k}">${esc(c.n)}</option>`).join(''):''}`;
     };
     $('#fqSave').onclick=()=>{
-      const before=clone(t);t.title=$('#fqTitle').value.trim()||t.title;t.prio=$('#fqPrio').value||null;t.due=$('#fqDue').value||null;
+      const before=clone(t);t.title=$('#fqTitle').value.trim()||t.title;window.FastFlowUI?.setTaskPriority?.(t,$('#fqPrio').value||null);t.due=$('#fqDue').value||null;
       t.assignee=$('#fqAsg').value;t.proj=$('#fqProj').value||null;t.column=t.proj?($('#fqCol').value||null):null;
       t.done=t.column==='done';t.doneAt=t.done?(t.doneAt||TODAY):null;recordActivity('快速编辑任务',t.title,'task');save();
       $('#billModal').classList.remove('open');setUndo(tt('任务已更新','Task updated'),()=>Object.assign(t,before));renderAll();
@@ -541,7 +553,7 @@
     const bar=$('#batchBar');
     if(!$('#batchPriority'))$('#batchMove').insertAdjacentHTML('afterend',`<button id="batchPriority">${tt('优先级','Priority')}</button><button id="batchAssignee">${tt('负责人','Assignee')}</button>`);
     $('#batchPriority').onclick=()=>showDropdown($('#batchPriority'),[['high',tt('高优先级','High')],['mid',tt('中优先级','Medium')],['low',tt('低优先级','Low')],['',tt('无优先级','None')]].map(([v,n])=>({label:n,pick:()=>{
-      const ids=selectedTaskIds(),before=clone(S.tasks);ids.forEach(id=>{const t=S.tasks.find(x=>x.id===id);if(t)t.prio=v||null});save();$('#batchCancel').click();setUndo(tt('已批量更新优先级','Priority updated'),()=>{S.tasks=before});renderAll();
+      const ids=selectedTaskIds(),before=clone(S.tasks);ids.forEach(id=>{const t=S.tasks.find(x=>x.id===id);if(t)window.FastFlowUI?.setTaskPriority?.(t,v||null)});save();$('#batchCancel').click();setUndo(tt('已批量更新优先级','Priority updated'),()=>{S.tasks=before});renderAll();
     }})));
     $('#batchAssignee').onclick=()=>showDropdown($('#batchAssignee'),S.members.map(m=>({label:m.name,pick:()=>{
       const ids=selectedTaskIds(),before=clone(S.tasks);ids.forEach(id=>{const t=S.tasks.find(x=>x.id===id);if(t)t.assignee=m.id});save();$('#batchCancel').click();setUndo(tt('已批量更新负责人','Assignee updated'),()=>{S.tasks=before});renderAll();
@@ -632,7 +644,7 @@
     $('#ffAddFile').onclick=()=>$('#ffFileInput').click();
     $('#ffFileInput').onchange=e=>{[...e.target.files].forEach(f=>t.attachments.push({name:f.name,size:formatSize(f.size),type:f.type}));save();renderDetail();toast(tt('附件已加入原型数据','Attachment added'))};
     if($('#addTag'))$('#addTag').onclick=()=>showDropdown($('#addTag'),[
-      ...S.tags.map(tag=>({label:`${(t.tags||[]).includes(tag.name)?'✓ ':''}<span class="tag-dot" style="--tag-color:${tag.color}"></span>${esc(tag.name)}`,pick:()=>{t.tags=t.tags||[];t.tags.includes(tag.name)?t.tags=t.tags.filter(x=>x!==tag.name):t.tags.push(tag.name);save();renderDetail();renderAll()}})),
+      ...S.tags.map(tag=>({label:`${(t.tags||[]).includes(tag.name)?'✓ ':''}<span class="tag-dot" style="--tag-color:${tagDisplayColor(tag,t)}"></span>${esc(tag.name)}`,pick:()=>{t.tags=t.tags||[];t.tags.includes(tag.name)?t.tags=t.tags.filter(x=>x!==tag.name):t.tags.push(tag.name);save();renderDetail();renderAll()}})),
       {label:tt('管理标签…','Manage tags…'),pick:openTagManager}
     ]);
     applyTagColors(panel);
@@ -647,7 +659,6 @@
     const t=S.tasks.find(x=>x.id===detailId),panel=$('#detailPanel');if(!t||!panel)return;
     panel.classList.add('ff-conversation-detail');
     panel.classList.toggle('composer-open',FF.composerOpen);
-    panel.style.setProperty('--detail-accent',t.cardColor||'var(--brand)');
     panel.querySelector('.ff-detail-extra')?.remove();
     const danger=panel.querySelector('.d-danger');if(!danger)return;
     const o=taskOptions(t);
@@ -680,19 +691,12 @@
       ${(t.attachments||[]).map((a,i)=>`<div class="link-item"><span>${ic('i-archive','ic sm')}</span><a>${esc(a.name)}</a><small>${esc(a.size||'')}</small><button class="kmini" data-file-del="${i}" aria-label="${tt('删除附件','Remove attachment')}">${ic('i-x')}</button></div>`).join('')}</div>
       ${linkCount?'':`<div class="tool-empty">${ic('i-link','ic')}<span>${tt('尚未添加附件或链接','No attachments or links yet')}</span></div>`}
       <div class="ff-inline-actions"><button class="ff-btn" id="ffAddLinkConversation">${ic('i-link','ic sm')}${tt('添加链接','Add link')}</button><button class="ff-btn" id="ffAddFileConversation">${ic('i-archive','ic sm')}${tt('添加附件','Add attachment')}</button><input id="ffFileInputConversation" type="file" multiple hidden></div>`;
-    const colorSource=document.createElement('section');colorSource.className='detail-tool-source';colorSource.dataset.toolSource='color';
-    colorSource.innerHTML=`<div class="tool-section-heading"><div><b>${tt('卡片颜色','Card color')}</b><small>${tt('以透明色温和边缘信号区分卡片，不影响文字阅读','A restrained tint and edge signal that keeps text readable')}</small></div></div>
-      <div class="card-color-grid">
-        <button class="card-color-dot clear ${!t.cardColor?'on':''}" data-card-color="" aria-label="${tt('无颜色','No color')}" aria-pressed="${!t.cardColor}"><span>${ic('i-x','ic sm')}</span></button>
-        ${CARD_COLORS.map((color,i)=>`<button class="card-color-dot ${t.cardColor===color?'on':''}" data-card-color="${color}" style="--choice-color:${color}" aria-label="${tt('卡片颜色','Card color')} ${i+1}" aria-pressed="${t.cardColor===color}"><span></span></button>`).join('')}
-      </div><div class="color-preview" style="--preview-color:${t.cardColor||'var(--brand)'}"><i></i><div><b>${esc(t.title)}</b><small>${tt('轻微透明着色 · 左侧色线提示','Soft translucent tint · edge accent')}</small></div></div>`;
     const shell=document.createElement('div');shell.className='detail-tool-shell';
     shell.innerHTML=`<div class="detail-tool-dock" role="toolbar" aria-label="${tt('卡片工具','Card tools')}">
       <button data-detail-tool="tags">${ic('i-tag','ic sm')}<span>${tt('标签','Tags')}</span><em>${(t.tags||[]).length||''}</em></button>
       <button data-detail-tool="subtasks">${ic('i-list','ic sm')}<span>${tt('子任务','Subtasks')}</span><em>${(t.subs||[]).length||''}</em></button>
       <button data-detail-tool="settings">${ic('i-sliders','ic sm')}<span>${tt('卡片设置','Settings')}</span></button>
       <button data-detail-tool="attachments">${ic('i-link','ic sm')}<span>${tt('附件','Files')}</span><em>${linkCount||''}</em></button>
-      <button data-detail-tool="color"><i class="dock-color" style="--dock-color:${t.cardColor||'transparent'}"></i><span>${tt('颜色','Color')}</span></button>
     </div>
     <div class="detail-tool-popover" role="dialog" aria-modal="false" aria-hidden="true">
       <div class="detail-tool-popover-head"><b></b><button class="kmini" data-tool-close aria-label="${tt('关闭','Close')}">${ic('i-x')}</button></div>
@@ -702,7 +706,7 @@
     const toolBody=shell.querySelector('.detail-tool-popover-body');
     if(tagSection){tagSection.classList.add('detail-tool-source');tagSection.dataset.toolSource='tags';toolBody.appendChild(tagSection)}
     if(subSection){subSection.classList.add('detail-tool-source');subSection.dataset.toolSource='subtasks';toolBody.appendChild(subSection)}
-    settings.appendChild(danger);toolBody.append(settings,attachments,colorSource);
+    settings.appendChild(danger);toolBody.append(settings,attachments);
     const projectSelect=settings.querySelector('#ffProjectConversation'),columnSelect=settings.querySelector('#ffColumnConversation');
     const repeatSelect=settings.querySelector('#ffRepeatConversation'),repeatMode=settings.querySelector('#ffRepeatModeConversation');
     projectSelect.value=t.proj||'';columnSelect.value=t.column||'';repeatSelect.value=t.repeat||'none';repeatMode.value=t.repeatMode||'after-complete';
@@ -718,16 +722,12 @@
     attachments.querySelector('#ffAddLinkConversation').onclick=()=>{FF.detailPopover='attachments';openAddLink(t)};
     attachments.querySelector('#ffAddFileConversation').onclick=()=>attachments.querySelector('#ffFileInputConversation').click();
     attachments.querySelector('#ffFileInputConversation').onchange=e=>{[...e.target.files].forEach(f=>t.attachments.push({name:f.name,size:formatSize(f.size),type:f.type}));FF.detailPopover='attachments';save();renderDetail();toast(tt('附件已加入原型数据','Attachment added'))};
-    colorSource.querySelectorAll('[data-card-color]').forEach(b=>b.onclick=()=>{
-      t.cardColor=b.dataset.cardColor||null;FF.detailPopover='color';
-      recordActivity('调整卡片颜色',t.title,'task');save();renderBoard();renderDetail();toast(tt(t.cardColor?'卡片颜色已更新':'已恢复默认卡片颜色',t.cardColor?'Card color updated':'Default card color restored'));
-    });
     if($('#addTag'))$('#addTag').onclick=()=>showDropdown($('#addTag'),[
-      ...S.tags.map(tag=>({label:`${(t.tags||[]).includes(tag.name)?'✓':''}<span class="tag-dot" style="--tag-color:${tag.color}"></span>${esc(tag.name)}`,pick:()=>{t.tags=t.tags||[];t.tags.includes(tag.name)?t.tags=t.tags.filter(x=>x!==tag.name):t.tags.push(tag.name);FF.detailPopover='tags';save();renderDetail();renderAll()}})),
+      ...S.tags.map(tag=>({label:`${(t.tags||[]).includes(tag.name)?'✓':''}<span class="tag-dot" style="--tag-color:${tagDisplayColor(tag,t)}"></span>${esc(tag.name)}`,pick:()=>{t.tags=t.tags||[];t.tags.includes(tag.name)?t.tags=t.tags.filter(x=>x!==tag.name):t.tags.push(tag.name);FF.detailPopover='tags';save();renderDetail();renderAll()}})),
       {label:tt('管理标签…','Manage tags…'),pick:openTagManager}
     ]);
     const popover=shell.querySelector('.detail-tool-popover');
-    const toolNames={tags:tt('标签','Tags'),subtasks:tt('子任务','Subtasks'),settings:tt('卡片设置','Card settings'),attachments:tt('附件与链接','Attachments & links'),color:tt('卡片颜色','Card color')};
+    const toolNames={tags:tt('标签','Tags'),subtasks:tt('子任务','Subtasks'),settings:tt('卡片设置','Card settings'),attachments:tt('附件与链接','Attachments & links')};
     const setTool=(name,force=false)=>{
       const next=!force&&FF.detailPopover===name?null:name;FF.detailPopover=next;
       shell.querySelectorAll('[data-detail-tool]').forEach(b=>{const on=b.dataset.detailTool===next;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on))});
@@ -839,62 +839,115 @@
     };draw();
   }
   function tagInfo(name){return S.tags.find(t=>t.name===name)}
-  function applyTagColors(root=document){
+  function tagDisplayColor(tag,task=null){
+    if(!tag)return PRIORITY_COLORS.none;
+    if(tag.colorMode==='followPriority'&&task)return window.FastFlowUI?.priorityColor?.(task.prio)||tag.color;
+    return validHex(tag.color)?tag.color:PRIORITY_COLORS.none;
+  }
+  function tagModeText(tag){return tag.colorMode==='followPriority'?tt('跟随优先级','Follows priority'):tt('自定义颜色','Custom color')}
+  function applyTagColors(root=document,task=null){
+    const detail=$('#detailPanel');
+    const contextualTask=task||(root===detail&&detailId>0?S.tasks.find(item=>item.id===detailId):null);
     root.querySelectorAll?.('.tag-chip').forEach(chip=>{
       const button=chip.querySelector('[data-tag],[data-note-tag]');
       const name=button?.dataset.tag||button?.dataset.noteTag||[...chip.childNodes].find(n=>n.nodeType===Node.TEXT_NODE)?.nodeValue?.trim();
       const tag=tagInfo(name);if(!tag)return;
-      chip.classList.add('has-color');chip.style.setProperty('--tag-color',tag.color);
-      if(!chip.querySelector('.tag-dot'))chip.insertAdjacentHTML('afterbegin',`<span class="tag-dot" style="--tag-color:${tag.color}"></span>`);
+      const color=tagDisplayColor(tag,contextualTask);
+      chip.classList.add('has-color');chip.style.setProperty('--tag-color',color);
+      const dot=chip.querySelector('.tag-dot');
+      if(dot)dot.style.setProperty('--tag-color',color);
+      else chip.insertAdjacentHTML('afterbegin',`<span class="tag-dot" style="--tag-color:${color}"></span>`);
     });
     root.querySelectorAll?.('.note-tags span').forEach(chip=>{
       const tag=tagInfo(chip.textContent.trim());if(!tag)return;
-      chip.style.setProperty('--tag-color',tag.color);
-      if(!chip.querySelector('.tag-dot'))chip.insertAdjacentHTML('afterbegin',`<span class="tag-dot" style="--tag-color:${tag.color}"></span>`);
+      const color=tagDisplayColor(tag);
+      chip.style.setProperty('--tag-color',color);
+      const dot=chip.querySelector('.tag-dot');
+      if(dot)dot.style.setProperty('--tag-color',color);
+      else chip.insertAdjacentHTML('afterbegin',`<span class="tag-dot" style="--tag-color:${color}"></span>`);
     });
     const noteAdd=root.querySelector?.('#noteTagAdd');
     if(noteAdd)noteAdd.onclick=e=>showDropdown(e.currentTarget,[
-      ...S.tags.map(tag=>({label:`<span class="tag-dot" style="--tag-color:${tag.color}"></span>${esc(tag.name)}`,pick:()=>{
+      ...S.tags.map(tag=>({label:`<span class="tag-dot" style="--tag-color:${tagDisplayColor(tag)}"></span>${esc(tag.name)}`,pick:()=>{
         const n=S.notes.find(x=>x.id===Math.abs(detailId));if(!n)return;n.tags=n.tags||[];if(!n.tags.includes(tag.name))n.tags.push(tag.name);save();window.snapdoOpenNote?.(n.id);window.snapdoRenderNotes?.();
       }})),{label:tt('管理标签…','Manage tags…'),pick:openTagManager}
     ]);
+  }
+  function priorityPalette(){return {...PRIORITY_COLORS,...(S.workspace?.uiPolicy?.priorityPalette||{})}}
+  function openPriorityPalette(returnTo='tags'){
+    const draft=priorityPalette();
+    const refresh=key=>{
+      const color=validHex(draft[key])?draft[key]:PRIORITY_COLORS[key];
+      $(`[data-priority-picker="${key}"]`).value=color;
+      $(`[data-priority-hex="${key}"]`).value=color;
+      $(`[data-priority-preview="${key}"]`).style.setProperty('--priority-swatch',color);
+    };
+    modal(tt('优先级色板','Priority palette'),`<div class="priority-palette-editor">
+      <p>${tt('优先级统一决定看板卡片的轻底色、左侧色条、边框与标记。调整这里会同步更新待办、看板、详情，以及跟随优先级的标签。','Priority consistently controls the Kanban card tint, left rail, border, and marker. Changes update task lists, boards, details, and priority-following tags.')}</p>
+      ${[['high',tt('高优先级','High priority')],['mid',tt('中优先级','Medium priority')],['low',tt('低优先级','Low priority')],['none',tt('无优先级','No priority')]].map(([key,label])=>`<div class="priority-color-row" data-priority-preview="${key}" style="--priority-swatch:${draft[key]}"><span><i></i>${label}</span><input type="color" data-priority-picker="${key}" value="${draft[key]}"><input class="ff-input" data-priority-hex="${key}" value="${draft[key]}" maxlength="7" aria-label="${label} ${tt('颜色','Color')}"></div>`).join('')}
+    </div>`,`<button data-close>${tt('取消','Cancel')}</button><button class="primary" id="priorityPaletteSave">${tt('保存','Save')}</button>`);
+    PRIORITY_KEYS.forEach(key=>{
+      const picker=$(`[data-priority-picker="${key}"]`),hex=$(`[data-priority-hex="${key}"]`);
+      picker.oninput=e=>{draft[key]=e.target.value;refresh(key)};
+      hex.onchange=e=>{const next=e.target.value.trim();if(!validHex(next)){toast(tt('请输入 6 位 HEX 颜色','Enter a 6-digit HEX color'));refresh(key);return}draft[key]=next.toLowerCase();refresh(key)};
+    });
+    $('#priorityPaletteSave').onclick=()=>{
+      S.workspace=S.workspace||{id:'main',name:'快流团队空间'};S.workspace.uiPolicy=S.workspace.uiPolicy||{};
+      S.workspace.uiPolicy.priorityPalette={...draft};window.FastFlowUI?.syncPriorityPalette?.();
+      recordActivity('更新优先级色板',tt('高 / 中 / 低 / 无优先级','High / medium / low / none'),'settings');save();renderAll();
+      if(returnTo==='settings'){$('#billModal').classList.remove('open');renderSettings()}
+      else openTagManager();
+      toast(tt('优先级颜色已保存','Priority colors saved'));
+    };
   }
   function openTagManager(){
     const usage=name=>S.tasks.filter(t=>(t.tags||[]).includes(name)).length+S.notes.filter(n=>(n.tags||[]).includes(name)).length;
     modal(tt('标签管理','Tag manager'),`<div class="tag-manager-list">
       ${S.tags.map(tag=>`<button class="tag-manager-row" data-tag-edit="${tag.id}">
         <span class="tag-manager-swatch" style="--tag-color:${tag.color}"></span>
-        <span class="tag-manager-copy"><b>${esc(tag.name)}</b><small>${tt('用于','Used in')} ${usage(tag.name)} ${tt('项','items')}</small></span>
+        <span class="tag-manager-copy"><b>${esc(tag.name)}</b><small>${tagModeText(tag)} · ${tt('用于','Used in')} ${usage(tag.name)} ${tt('项','items')}</small></span>
         <span class="tag-manager-arrow" aria-hidden="true">›</span></button>`).join('')||`<div class="ff-empty">${tt('还没有标签','No tags yet')}</div>`}
-      <div class="tag-manager-note">${tt('首层只展示标签概览；点入标签后再修改名称与颜色。','This level stays compact. Open a tag to edit its name and color.')}</div>
-    </div>`,`<button id="newTag">${ic('i-plus','ic sm')}${tt('新建标签','New tag')}</button><button data-close>${tt('完成','Done')}</button>`);
+      <div class="tag-manager-note">${tt('固定颜色只用于标签本身；切换为“跟随优先级”后，任务改变优先级会自动换色。看板卡片的轻底色、左侧色条和标记始终由优先级统一决定。','Fixed color stays with the tag. Priority-following tags update when task priority changes. Kanban card tint, left rail, and marker are always controlled by priority.')}</div>
+    </div>`,`<button id="priorityPalette">${tt('优先级色板','Priority palette')}</button><button id="newTag">${ic('i-plus','ic sm')}${tt('新建标签','New tag')}</button><button data-close>${tt('完成','Done')}</button>`);
     $$('[data-tag-edit]').forEach(row=>row.onclick=()=>openTagEditor(row.dataset.tagEdit));
-    $('#newTag').onclick=()=>openTagEditor();
+    $('#priorityPalette').onclick=openPriorityPalette;$('#newTag').onclick=()=>openTagEditor();
   }
   function openTagEditor(id){
-    const tag=S.tags.find(x=>x.id===id),draft={name:tag?.name||'',color:tag?.color||TAG_COLORS[S.tags.length%TAG_COLORS.length]};
+    const tag=S.tags.find(x=>x.id===id),draft={name:tag?.name||'',color:tag?.color||TAG_COLORS[S.tags.length%TAG_COLORS.length],colorMode:tag?.colorMode||'fixed'};
     const usage=tag?S.tasks.filter(t=>(t.tags||[]).includes(tag.name)).length+S.notes.filter(n=>(n.tags||[]).includes(tag.name)).length:0;
     modal(tag?tt('编辑标签','Edit tag'):tt('新建标签','New tag'),`<div class="tag-editor">
       <button class="tag-editor-back" id="tagEditorBack"><span class="back-arrow" aria-hidden="true">←</span>${tt('返回标签列表','Back to tag list')}</button>
       <label class="tag-editor-field"><span>${tt('标签名称','Tag name')}</span><input class="ff-input" id="tagEditorName" value="${esc(draft.name)}" placeholder="${tt('例如：待反馈','For example: Feedback')}"></label>
-      <fieldset class="tag-color-field"><legend>${tt('标签颜色','Tag color')}</legend><div class="tag-palette">${TAG_COLORS.map((color,i)=>`<button type="button" class="tag-color-dot ${draft.color===color?'on':''}" style="--tag-color:${color}" data-tag-color="${color}" aria-label="${tt('选择颜色','Choose color')} ${i+1}" aria-pressed="${draft.color===color}"></button>`).join('')}</div></fieldset>
+      <div class="tag-color-mode" role="radiogroup" aria-label="${tt('颜色来源','Color source')}"><button type="button" data-tag-mode="fixed" class="${draft.colorMode==='fixed'?'on':''}" aria-pressed="${draft.colorMode==='fixed'}">${tt('自定义颜色','Custom color')}</button><button type="button" data-tag-mode="followPriority" class="${draft.colorMode==='followPriority'?'on':''}" aria-pressed="${draft.colorMode==='followPriority'}">${tt('跟随优先级','Follows priority')}</button></div>
+      <div class="tag-custom-color-source"><fieldset class="tag-color-field"><legend>${tt('标签颜色','Tag color')}</legend><div class="tag-palette">${TAG_COLORS.map((color,i)=>`<button type="button" class="tag-color-dot ${draft.color===color?'on':''}" style="--tag-color:${color}" data-tag-color="${color}" aria-label="${tt('选择颜色','Choose color')} ${i+1}" aria-pressed="${draft.color===color}"></button>`).join('')}</div><div class="tag-custom-color-input"><input type="color" id="tagColorPicker" value="${draft.color}" aria-label="${tt('自定义标签颜色','Custom tag color')}"><input class="ff-input" id="tagColorHex" value="${draft.color}" maxlength="7" aria-label="HEX"></div></fieldset></div>
+      <div class="tag-priority-preview"><span>${tt('优先级预览','Priority preview')}</span><div>${[['high',tt('高','High')],['mid',tt('中','Medium')],['low',tt('低','Low')],['none',tt('无','None')]].map(([key,label])=>`<i style="--priority-swatch:${priorityPalette()[key]}"><b></b>${label}</i>`).join('')}</div><button type="button" id="tagEditPalette">${tt('编辑色板','Edit palette')}</button></div>
       ${tag?`<div class="tag-usage">${tt('当前用于','Currently used in')} <b>${usage}</b> ${tt('项内容；改名或改色会同步更新所有引用。','items. Renaming or recoloring updates every reference.')}</div>`:''}
     </div>`,`<button id="tagEditorBackFoot">${tt('取消','Cancel')}</button>${tag?`<button class="danger" id="tagEditorDelete">${tt('删除标签','Delete tag')}</button>`:''}<button class="primary" id="tagEditorSave">${tt('保存','Save')}</button>`);
     const back=()=>openTagManager();$('#tagEditorBack').onclick=back;$('#tagEditorBackFoot').onclick=back;
-    $$('[data-tag-color]').forEach(dot=>dot.onclick=()=>{
-      draft.color=dot.dataset.tagColor;$$('[data-tag-color]').forEach(x=>{const on=x.dataset.tagColor===draft.color;x.classList.toggle('on',on);x.setAttribute('aria-pressed',String(on))});
-    });
+    const syncColorControls=()=>{
+      $$('[data-tag-color]').forEach(x=>{const on=x.dataset.tagColor===draft.color;x.classList.toggle('on',on);x.setAttribute('aria-pressed',String(on))});
+      $('#tagColorPicker').value=draft.color;$('#tagColorHex').value=draft.color;
+    };
+    const syncMode=()=>{
+      $$('[data-tag-mode]').forEach(x=>{const on=x.dataset.tagMode===draft.colorMode;x.classList.toggle('on',on);x.setAttribute('aria-pressed',String(on))});
+      $('.tag-custom-color-source').classList.toggle('is-muted',draft.colorMode!=='fixed');$('.tag-priority-preview').classList.toggle('is-active',draft.colorMode==='followPriority');
+    };
+    $$('[data-tag-mode]').forEach(button=>button.onclick=()=>{draft.colorMode=button.dataset.tagMode;syncMode()});
+    $$('[data-tag-color]').forEach(dot=>dot.onclick=()=>{draft.color=dot.dataset.tagColor;syncColorControls()});
+    $('#tagColorPicker').oninput=e=>{draft.color=e.target.value.toLowerCase();syncColorControls()};
+    $('#tagColorHex').onchange=e=>{const next=e.target.value.trim();if(!validHex(next)){toast(tt('请输入 6 位 HEX 颜色','Enter a 6-digit HEX color'));syncColorControls();return}draft.color=next.toLowerCase();syncColorControls()};
+    $('#tagEditPalette').onclick=openPriorityPalette;syncMode();
     $('#tagEditorSave').onclick=()=>{
       const name=$('#tagEditorName').value.trim();
       if(!name){toast(tt('请输入标签名称','Enter a tag name'));$('#tagEditorName').focus();return}
       if(S.tags.some(x=>x.id!==id&&x.name.toLowerCase()===name.toLowerCase())){toast(tt('标签名称不能重复','Tag names must be unique'));return}
       if(tag){
-        const old=tag.name;tag.name=name;tag.color=draft.color;
+        const old=tag.name;tag.name=name;tag.color=draft.color;tag.colorMode=draft.colorMode;
         S.tasks.forEach(t=>t.tags=(t.tags||[]).map(x=>x===old?name:x));
         S.notes.forEach(n=>n.tags=(n.tags||[]).map(x=>x===old?name:x));
         recordActivity('编辑标签',name,'settings');
       }else{
-        S.tags.push({id:'tag'+Date.now().toString(36),name,color:draft.color});recordActivity('新建标签',name,'settings');
+        S.tags.push({id:'tag'+Date.now().toString(36),name,color:draft.color,colorMode:draft.colorMode});recordActivity('新建标签',name,'settings');
       }
       save();renderAll();openTagManager();toast(tt('标签已保存','Tag saved'));
     };
@@ -1143,6 +1196,10 @@
       recordActivity('设置预算',`${newMonth} · ¥${fmtAmt(total)}`,'bill',{scope});save();$('#billModal').classList.remove('open');renderBooks();toast(tt('预算已保存','Budget saved'));
     };
   }
+  function openLedgerInsights(scope,range,rangeList){
+    modal(tt('多维统计','Insights'),`<div class="ledger-insights-sheet"><div class="ledger-insights-context">${esc(range.label)} · ${esc((billScopeList().find(item=>item.id===scope)||{}).name||tt('账本','Ledger'))}</div><div id="ledgerInsights"></div></div>`,`<button data-close>${tt('关闭','Close')}</button>`);
+    renderBookStats(rangeList,rangeList,scope,$('#ledgerInsights'));
+  }
   renderBooks=function(animate){
     let scope=S.ui.bookScope;if(!billScopeList().some(x=>x.id===scope))scope=S.ui.bookScope='me';
     let list=billsForScope(scope);if(S.ui.bookMine&&scope!=='me')list=list.filter(b=>b.who===S.me);
@@ -1153,15 +1210,18 @@
     $('#billSummary').innerHTML=`<div class="bill-metrics">
       <div class="bs-item"><div class="k">${range.label} · ${tt('支出','Spend')}</div><div class="v" style="color:var(--red)">−¥${fmtAmt(out)}</div></div>
       <div class="bs-item"><div class="k">${range.label} · ${tt('收入','Income')}</div><div class="v" style="color:var(--green)">+¥${fmtAmt(inc)}</div></div>
-      <div class="bs-item"><div class="k">${range.label} · ${tt('结余','Balance')}</div><div class="v">${net<0?'−':'+'}¥${fmtAmt(Math.abs(net))}</div></div>
+      <div class="bs-item bs-balance"><div class="k">${range.label} · ${tt('结余','Balance')}</div><div class="v">${net<0?'−':'+'}¥${fmtAmt(Math.abs(net))}</div>${budget.total?`<button class="budget-inline ${budgetTone}" id="budgetInlineBtn" title="${tt('查看预算','View budget')}"><span>${tt('预算','Budget')} ${budgetPct}%</span><i><em style="width:${Math.min(100,budgetPct)}%"></em></i></button>`:''}</div>
     </div><div class="bill-summary-actions">
-      <button class="budget-summary-btn ${budgetTone}" id="budgetBtn"><span><b>${tt('预算','Budget')}</b><small>${budget.total?`¥${fmtAmt(budget.total)} · ${budgetPct}%`:tt('点击设置','Set budget')}</small></span><i><em style="width:${Math.min(100,budgetPct)}%"></em></i></button>
-      <button class="summary-action ${statOpen?'on':''}" id="statBtn" aria-expanded="${statOpen}">${ic('i-chart','ic sm')}<span>${tt('多维统计','Insights')}</span><span class="arrow">${statOpen?'▴':'▾'}</span></button>
       <button class="summary-action primary" id="addBillBtn">${ic('i-plus','ic sm')}<span>${tt('记一笔','Add entry')}</span></button>
+      <button class="summary-more" id="billMoreBtn" aria-label="${tt('更多账本操作','More ledger actions')}" title="${tt('更多','More')}">${ic('i-more','ic sm')}</button>
     </div>`;
-    $('#budgetBtn').onclick=()=>openBudgetOverview(scope,range,rangeList);
-    $('#statBtn').onclick=()=>{statOpen=!statOpen;renderBooks()};$('#addBillBtn').onclick=invokeAdd;
-    $('#billStats').classList.toggle('open',statOpen);renderBookStats(rangeList,rangeList,scope);
+    $('#budgetInlineBtn')?.addEventListener('click',()=>openBudgetOverview(scope,range,rangeList));
+    $('#addBillBtn').onclick=invokeAdd;
+    $('#billMoreBtn').onclick=e=>showDropdown(e.currentTarget,[
+      {label:`${ic('i-wallet','ic sm')}${tt('预算概览','Budget overview')}`,pick:()=>openBudgetOverview(scope,range,rangeList)},
+      {label:`${ic('i-chart','ic sm')}${tt('多维统计','Insights')}`,pick:()=>openLedgerInsights(scope,range,rangeList)}
+    ]);
+    statOpen=false;$('#billStats').classList.remove('open');$('#billStats').innerHTML='';
     const sorted=[...rangeList].sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id);let html='',last='';
     sorted.forEach(b=>{if(last!==b.date){last=b.date;html+=`<div class="t-group">${relDate(b.date)||b.date}</div>`}const w=member(b.who);
       html+=`<div class="bill-row" data-id="${b.id}"><span class="bill-cat" style="background:${CAT_STYLE[b.cat]||CAT_STYLE.其他}">${(b.cat||'其他').slice(0,1)}</span><span class="bill-title">${esc(b.title)}</span>
@@ -1181,25 +1241,38 @@
   };
   function openBillEditFF(id){
     const b=S.bills.find(x=>x.id===id);if(!b)return;
-    const scope=b.proj?b.proj:b.scopeType==='workspace'?'workspace':'me';
-    modal(tt('编辑账单','Edit entry'),`<div class="bill-edit">
-      <label class="full">${tt('说明','Description')}<input id="fbTitle" value="${esc(b.title)}"></label><label>${tt('金额','Amount')}<input id="fbAmount" type="number" value="${b.amount}"></label>
-      <label>${tt('类型','Type')}<select id="fbDir"><option value="out">${tt('支出','Expense')}</option><option value="in">${tt('收入','Income')}</option></select></label>
-      <label>${tt('分类','Category')}<input id="fbCat" value="${esc(b.cat)}"></label><label>${tt('日期','Date')}<input id="fbDate" type="date" value="${b.date}"></label>
-      <label>${tt('归属','Scope')}<select id="fbScope">${billScopeList().map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
-      <label>${tt('账户','Account')}<input id="fbAccount" value="${esc(b.account||'')}"></label><label>${tt('成员','Member')}<select id="fbWho">${S.members.map(m=>`<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select></label>
-      <label class="full"><span>${tt('同时计入团队工作区','Also include in team workspace')}</span><input id="fbWorkspace" type="checkbox" ${b.includeWorkspace?'checked':''}></label>
-    </div>`,`<button data-close>${tt('取消','Cancel')}</button><button class="primary" id="fbSave">${tt('保存','Save')}</button>`);
-    $('#fbDir').value=b.dir;$('#fbScope').value=scope;$('#fbWho').value=b.who||S.me;
-    $('#fbSave').onclick=()=>{const before=clone(b),s=$('#fbScope').value;b.title=$('#fbTitle').value.trim()||b.title;b.amount=Math.abs(+$(`#fbAmount`).value||0);b.dir=$('#fbDir').value;b.cat=$('#fbCat').value.trim()||'其他';b.date=$('#fbDate').value;b.account=$('#fbAccount').value.trim()||'默认账户';b.who=$('#fbWho').value;
-      b.proj=S.projects.some(p=>p.id===s)?s:null;b.scopeType=b.proj?'project':s==='workspace'?'workspace':'personal';b.workspaceId=b.proj||s==='workspace'?'main':null;b.includeWorkspace=b.proj&&$('#fbWorkspace').checked;
-      recordActivity('编辑账单',b.title,'bill');save();$('#billModal').classList.remove('open');renderBooks();setUndo(tt('账单已更新','Entry updated'),()=>Object.assign(b,before))};
+    const draft={dir:b.dir,scope:b.proj?b.proj:b.scopeType==='workspace'?'workspace':'me',who:b.who||S.me};
+    const scopeName=()=>((billScopeList().find(item=>item.id===draft.scope)||{}).name||tt('个人账','Personal ledger'));
+    const memberName=()=>((S.members.find(item=>item.id===draft.who)||{}).name||tt('未指定','Unassigned'));
+    modal(tt('编辑明细','Edit entry'),`<div class="ledger-edit-sheet">
+      <section class="ledger-edit-amount"><div class="ledger-field-label">${tt('金额','Amount')}</div><label class="ledger-amount-input"><span>¥</span><input id="fbAmount" type="number" min="0" step="0.01" value="${b.amount}" inputmode="decimal" aria-label="${tt('金额','Amount')}"></label><div class="ledger-direction" role="radiogroup" aria-label="${tt('类型','Type')}"><button type="button" data-ledger-dir="out" class="${draft.dir==='out'?'on out':''}" aria-pressed="${draft.dir==='out'}">${tt('支出','Expense')}</button><button type="button" data-ledger-dir="in" class="${draft.dir==='in'?'on in':''}" aria-pressed="${draft.dir==='in'}">${tt('收入','Income')}</button></div><small class="ledger-field-error" id="fbAmountError"></small></section>
+      <label class="ledger-field full"><span>${tt('说明','Description')}</span><input class="ff-input" id="fbTitle" value="${esc(b.title)}" placeholder="${tt('例如：客户午餐','For example: Client lunch')}"></label>
+      <div class="ledger-edit-grid"><label class="ledger-field"><span>${tt('分类','Category')}</span><input class="ff-input" id="fbCat" value="${esc(b.cat)}" placeholder="${tt('例如：餐饮','For example: Dining')}"></label><label class="ledger-field"><span>${tt('日期','Date')}</span><input class="ff-input" id="fbDate" type="date" value="${b.date}"></label></div>
+      <details class="ledger-edit-details"><summary><span>${tt('归属与账户','Scope & account')}</span><small id="fbScopeSummary">${esc(scopeName())}</small></summary><div class="ledger-edit-details-body"><div class="ledger-edit-grid"><label class="ledger-field"><span>${tt('归属','Scope')}</span><button type="button" class="ledger-select-trigger" id="fbScopeTrigger"><span id="fbScopeValue">${esc(scopeName())}</span><i>⌄</i></button></label><label class="ledger-field"><span>${tt('成员','Member')}</span><button type="button" class="ledger-select-trigger" id="fbWhoTrigger"><span id="fbWhoValue">${esc(memberName())}</span><i>⌄</i></button></label><label class="ledger-field full"><span>${tt('账户','Account')}</span><input class="ff-input" id="fbAccount" value="${esc(b.account||'')}" placeholder="${tt('例如：日常账户','For example: Daily account')}"></label></div><label class="ledger-workspace-toggle"><input id="fbWorkspace" type="checkbox" ${b.includeWorkspace?'checked':''}><span>${tt('同时计入团队工作区','Also include in team workspace')}</span></label></div></details>
+    </div>`,`<button class="danger" id="fbDelete">${tt('删除','Delete')}</button><button data-close>${tt('取消','Cancel')}</button><button class="primary" id="fbSave">${tt('保存','Save')}</button>`);
+    const refreshDirection=()=>$$('[data-ledger-dir]').forEach(button=>{const on=button.dataset.ledgerDir===draft.dir;button.classList.toggle('on',on);button.classList.toggle('out',on&&draft.dir==='out');button.classList.toggle('in',on&&draft.dir==='in');button.setAttribute('aria-pressed',String(on))});
+    const refreshScope=()=>{const name=scopeName();$('#fbScopeValue').textContent=name;$('#fbScopeSummary').textContent=name;const projectScope=S.projects.some(project=>project.id===draft.scope);$('#fbWorkspace').disabled=!projectScope;if(!projectScope)$('#fbWorkspace').checked=false};
+    const refreshWho=()=>$('#fbWhoValue').textContent=memberName();
+    $$('[data-ledger-dir]').forEach(button=>button.onclick=()=>{draft.dir=button.dataset.ledgerDir;refreshDirection()});
+    $('#fbScopeTrigger').onclick=e=>showDropdown(e.currentTarget,billScopeList().map(item=>({label:`${item.id===draft.scope?'✓ ':''}${esc(item.name)}`,pick:()=>{draft.scope=item.id;refreshScope()}})));
+    $('#fbWhoTrigger').onclick=e=>showDropdown(e.currentTarget,S.members.map(item=>({label:`${item.id===draft.who?'✓ ':''}${esc(item.name)}`,pick:()=>{draft.who=item.id;refreshWho()}})));
+    refreshDirection();refreshScope();refreshWho();
+    $('#fbSave').onclick=()=>{
+      const amount=Math.abs(+$('#fbAmount').value||0),title=$('#fbTitle').value.trim();
+      if(!amount){$('#fbAmountError').textContent=tt('金额需大于 0','Amount must be greater than 0');$('#fbAmount').focus();return}
+      if(!title){toast(tt('请填写说明','Enter a description'));$('#fbTitle').focus();return}
+      const before=clone(b),scope=draft.scope;
+      b.title=title;b.amount=amount;b.dir=draft.dir;b.cat=$('#fbCat').value.trim()||tt('其他','Other');b.date=$('#fbDate').value||TODAY;b.account=$('#fbAccount').value.trim()||tt('默认账户','Default account');b.who=draft.who;
+      b.proj=S.projects.some(project=>project.id===scope)?scope:null;b.scopeType=b.proj?'project':scope==='workspace'?'workspace':'personal';b.workspaceId=b.proj||scope==='workspace'?'main':null;b.includeWorkspace=!!(b.proj&&$('#fbWorkspace').checked);
+      recordActivity('编辑账单',b.title,'bill');save();$('#billModal').classList.remove('open');renderBooks();setUndo(tt('账单已更新','Entry updated'),()=>Object.assign(b,before));
+    };
+    $('#fbDelete').onclick=()=>{const button=$('#fbDelete');if(!button.dataset.arm){button.dataset.arm='1';button.textContent=tt('确认删除？','Delete entry?');setTimeout(()=>{if(button.isConnected){delete button.dataset.arm;button.textContent=tt('删除','Delete')}},2500);return}const before=clone(b);S.bills=S.bills.filter(item=>item.id!==b.id);recordActivity('删除账单',b.title,'bill');save();$('#billModal').classList.remove('open');renderBooks();setUndo(tt('账单已删除','Entry deleted'),()=>S.bills.push(before))};
   }
 
   function renderSearchFF(q){
     q=(q||'').trim().toLowerCase();const out=[];
     const has=(...v)=>!q||v.flat().filter(Boolean).join(' ').toLowerCase().includes(q);
-    S.tasks.filter(t=>!t.archived&&has(t.title,t.tags,(t.subs||[]).map(s=>s.t),(t.comments||[]).map(c=>c.text),Object.values(t.custom||{}))).slice(0,10).forEach(t=>out.push({type:tt('任务','Task'),title:t.title,meta:`${(taskProject(t)||{}).name||tt('收件箱','Inbox')} · ${COL_NAME[t.column]||tt('待办','Task')}`,open:()=>{closeSearchFF();setMode(t.column?'kanban':'todo');openDetail(t.id)}}));
+    S.tasks.filter(t=>!t.archived&&has(t.title,t.tags,(t.subs||[]).map(s=>s.t),(t.comments||[]).map(c=>c.text),Object.values(t.custom||{}))).slice(0,10).forEach(t=>out.push({type:tt('任务','Task'),title:t.title,meta:`${(taskProject(t)||{}).name||tt('未归类任务','Unassigned task')} · ${COL_NAME[t.column]||tt('待办','Task')}`,open:()=>{closeSearchFF();setMode(t.column?'kanban':'todo');openDetail(t.id)}}));
     S.notes.filter(n=>has(n.content,n.tags)).slice(0,6).forEach(n=>out.push({type:tt('闪念','Note'),title:n.content.slice(0,70),meta:(n.tags||[]).join(' · '),open:()=>{closeSearchFF();setMode('notes');window.snapdoOpenNote?.(n.id)}}));
     S.projects.filter(p=>has(p.name)).forEach(p=>out.push({type:tt('项目','Project'),title:p.name,meta:p.team?tt('团队项目','Team project'):tt('个人项目','Personal project'),open:()=>{closeSearchFF();S.ui.boardProj=p.id;p.team?setMode('kanban'):setMode('todo')}}));
     S.members.filter(m=>has(m.name,m.mail,m.role)).forEach(m=>out.push({type:tt('成员','Member'),title:m.name,meta:`${m.role} · ${m.mail}`,open:()=>{closeSearchFF();settingsTab='team';openSettings();renderSettings()}}));
@@ -1263,7 +1336,6 @@
   function enhanceDetailDisclosure(panel=$('#detailPanel')){
     const actions=panel?.querySelector('.note-actions');if(!actions||panel.querySelector('#noteMoreActions'))return;
     panel.classList.remove('ff-conversation-detail','composer-open');
-    panel.style.removeProperty('--detail-accent');
     FF.detailPopover=null;FF.composerOpen=false;FF.lastDetailId=null;
     const secondary=['#noteLinkProject','#noteSplit','#notePin','#noteArchive'].map(s=>panel.querySelector(s)).filter(Boolean);
     if(!secondary.length)return;
@@ -1294,6 +1366,17 @@
     if(settingsTab==='general'&&!$('#ffDataModelSettings')){
       host.insertAdjacentHTML('beforeend',`<div class="st-group">${tt('工作流模型','Workflow model')}</div><div class="st-row" id="ffDataModelSettings"><div class="sl"><div class="t">${tt('标签与自定义字段','Tags & custom fields')}</div><div class="d">${tt('统一管理任务属性，详情中按需披露','Manage task metadata used in details')}</div></div><button class="btn" id="settingsTags">${tt('标签','Tags')}</button><button class="btn" id="settingsFields">${tt('自定义字段','Fields')}</button></div>`);
       $('#settingsTags').onclick=openTagManager;$('#settingsFields').onclick=openFieldManager;
+      const palette=priorityPalette();
+      host.insertAdjacentHTML('beforeend',`<div class="st-row priority-appearance-row" id="ffPriorityAppearance"><div class="sl"><div class="t">${tt('优先级颜色','Priority colors')}</div><div class="d">${tt('任务卡片的轻底色、左侧色条、边框与标记都由优先级统一决定；不再提供独立卡片颜色。','Priority consistently controls the task card tint, left rail, border, and marker; separate card colors are retired.')}</div></div><span class="priority-setting-swatches" aria-label="${tt('高、中、低、无优先级色板预览','High, medium, low and none priority palette preview')}">${[['high',tt('高','High')],['mid',tt('中','Medium')],['low',tt('低','Low')],['none',tt('无','None')]].map(([key,label])=>`<i style="--priority-swatch:${palette[key]}" title="${label}"></i>`).join('')}</span><button class="btn" id="settingsPriorityPalette">${tt('优先级色板','Priority palette')}</button></div>`);
+      $('#settingsPriorityPalette').onclick=()=>openPriorityPalette('settings');
+    }
+    if(settingsTab==='general'&&!$('#ffPresentationSettings')){
+      const policy=window.FastFlowUI?.notesIntroPolicy?.()||{mode:'dismissible'};
+      host.insertAdjacentHTML('beforeend',`<div class="st-group">${tt('页面提示','Page hints')}</div><div class="st-row" id="ffPresentationSettings"><div class="sl"><div class="t">${tt('闪念箱说明','Notes introduction')}</div><div class="d">${tt('工作区策略：可让用户关闭并记住，也可始终展示或完全隐藏。','Workspace policy: let people dismiss it, force it to stay visible, or hide it.')}</div></div><div class="hint-policy-control" role="radiogroup" aria-label="${tt('闪念箱说明展示策略','Notes introduction display policy')}"><button type="button" data-notes-intro-mode="dismissible" class="${policy.mode==='dismissible'?'on':''}" aria-pressed="${policy.mode==='dismissible'}">${tt('可关闭','Dismissible')}</button><button type="button" data-notes-intro-mode="force" class="${policy.mode==='force'?'on':''}" aria-pressed="${policy.mode==='force'}">${tt('始终显示','Always show')}</button><button type="button" data-notes-intro-mode="off" class="${policy.mode==='off'?'on':''}" aria-pressed="${policy.mode==='off'}">${tt('不显示','Hide')}</button></div><button class="btn" id="resetNotesIntro">${tt('重新显示','Show again')}</button></div>`);
+      $$('[data-notes-intro-mode]').forEach(button=>button.onclick=()=>{
+        const mode=button.dataset.notesIntroMode;recordActivity('更新闪念箱提示策略',mode,'settings');window.FastFlowUI?.setNotesIntroMode?.(mode);renderSettings();
+      });
+      $('#resetNotesIntro').onclick=()=>{window.FastFlowUI?.resetNotesIntroDismissal?.();toast(tt('闪念箱说明已重新显示','Notes introduction restored'))};
     }
     if(settingsTab==='sync'){
       host.insertAdjacentHTML('afterbegin',`<div class="sync-live"><i></i><span>${tt('团队实时同步已启用 · BroadcastChannel 原型通道','Live team sync enabled · prototype channel')}</span></div>`);
