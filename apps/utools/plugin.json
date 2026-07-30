@@ -1,0 +1,18 @@
+{
+  "pluginName": "FastFlow",
+  "description": "本地优先的任务、闪念与账单快速捕捉工具",
+  "version": "0.1.0",
+  "author": "FastFlow",
+  "homepage": "https://github.com/your-org/fastflow",
+  "main": "index.html",
+  "preload": "preload.js",
+  "features": [
+    {
+      "code": "fastflow-capture",
+      "explain": "快速捕捉任务、闪念和账单",
+      "cmds": ["FastFlow", "任务", "闪念", "记账"],
+      "cmdsType": ["text", "regex"],
+      "regex": "^(任务|闪念|记账)\\s+.+$"
+    }
+  ]
+}

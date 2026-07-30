@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "FastFlow",
+  "version": "0.1.0",
+  "identifier": "com.fastflow.app",
+  "build": { "frontendDist": "../../web/dist", "beforeBuildCommand": "npm run build --workspace=@fastflow/web" },
+  "app": {
+    "windows": [{ "label": "main", "title": "FastFlow" }],
+    "security": { "csp": null }
+  },
+  "bundle": { "active": true, "iOS": { "minimumSystemVersion": "15.0" } }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "@fastflow/mobile",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "build": "node -e \"console.log('iPad package is built on macOS with Xcode and Tauri mobile tooling.')\"",
+    "typecheck": "node -e \"console.log('iPad shell configuration is documented for macOS CI.')\""
+  }
+}

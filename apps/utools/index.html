@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>FastFlow</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 26px;
+        background: #f7f1e6;
+        color: #27241f;
+        font-family: Inter, "Microsoft YaHei", sans-serif;
+      }
+      main {
+        max-width: 680px;
+        margin: auto;
+      }
+      textarea {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 130px;
+        padding: 14px;
+        border: 1px solid #cfc2b0;
+        border-radius: 12px;
+        font: inherit;
+      }
+      button {
+        margin-top: 12px;
+        padding: 10px 15px;
+        border: 0;
+        border-radius: 10px;
+        background: #b85640;
+        color: #fff;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      p {
+        color: #716a60;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>FastFlow 快速捕捉</h1>
+      <p>内容保存在 uTools 本地数据库；登录 Web 后可通过 Web 端同步。</p>
+      <textarea id="capture" autofocus placeholder="写下任务、闪念或账单…"></textarea><br /><button id="save">
+        保存
+      </button>
+    </main>
+    <script>
+      const field = document.querySelector("#capture");
+      field.value = window.services?.readCapture() || "";
+      document.querySelector("#save").addEventListener("click", () => {
+        const content = field.value.trim();
+        if (!content) return;
+        window.services?.saveCapture({ id: crypto.randomUUID(), content, createdAt: new Date().toISOString() });
+        window.services?.notify("已保存到 FastFlow");
+        field.value = "";
+      });
+    </script>
+  </body>
+</html>
