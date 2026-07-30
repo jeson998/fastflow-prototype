@@ -1,0 +1,17 @@
+{
+  "name": "@fastflow/application",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fastflow/domain": "*"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4"
+  }
+}

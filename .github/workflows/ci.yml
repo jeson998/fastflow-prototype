@@ -1,0 +1,50 @@
+name: Continuous Integration
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql://fastflow:test@127.0.0.1:5432/fastflow
+    services:
+      postgres:
+        image: postgres:17.5-bookworm
+        env:
+          POSTGRES_DB: fastflow
+          POSTGRES_USER: fastflow
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fastflow -d fastflow"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Apply PostgreSQL migrations
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client
+          export PGPASSWORD=test
+          psql -h 127.0.0.1 -U fastflow -d fastflow -v ON_ERROR_STOP=1 -f server/migrations/001_initial.sql
+          psql -h 127.0.0.1 -U fastflow -d fastflow -v ON_ERROR_STOP=1 -f server/migrations/002_auth_sessions.sql
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm test
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e

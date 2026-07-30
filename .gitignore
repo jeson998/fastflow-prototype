@@ -16,9 +16,20 @@ ehthumbs.db
 
 # Browser test artifacts
 .playwright-cli/
+playwright-report/
+test-results/
 output/
 
 # Logs and temp
 *.log
 *.tmp
 .cache/
+
+# JavaScript / TypeScript build output
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Tauri generated schemas and Rust build output
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/target/
