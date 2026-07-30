@@ -1,0 +1,24 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "FastFlow",
+  "version": "0.1.1",
+  "identifier": "com.fastflow.desktop",
+  "build": { "frontendDist": "../dist", "beforeBuildCommand": "npm run build --workspace=@fastflow/desktop" },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "FastFlow",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 800,
+        "minHeight": 600,
+        "decorations": true,
+        "shadow": true,
+        "resizable": true
+      }
+    ],
+    "security": { "csp": null }
+  },
+  "bundle": { "active": true, "targets": "all", "icon": ["icons/icon.ico"] }
+}

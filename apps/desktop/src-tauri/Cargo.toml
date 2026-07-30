@@ -1,0 +1,15 @@
+[package]
+name = "fastflow"
+version = "0.1.1"
+description = "FastFlow desktop shell"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-sql = { version = "2", features = ["sqlite"] }
+rusqlite = { version = "0.32", features = ["bundled"] }

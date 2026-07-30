@@ -1,0 +1,9 @@
+{
+  "name": "@fastflow/desktop",
+  "private": true,
+  "version": "0.1.1",
+  "scripts": {
+    "build": "node ../../scripts/build-desktop-frontend.mjs",
+    "typecheck": "node -e \"console.log('Tauri shell configuration is validated in release CI.')\""
+  }
+}
