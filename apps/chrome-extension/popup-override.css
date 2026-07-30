@@ -1,0 +1,38 @@
+/* Chrome extension host: show the FastFlow application only, not the prototype's demo stage. */
+html,
+body,
+.stage {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  background: #ffffff !important;
+  overflow: hidden;
+}
+
+.ide,
+.stage-mask,
+.invoke-tip {
+  display: none !important;
+}
+
+.popup {
+  position: fixed;
+  inset: 0;
+  width: 100% !important;
+  max-width: none !important;
+  min-height: 100% !important;
+  max-height: none !important;
+  height: 100% !important;
+  border-radius: 0;
+  box-shadow: none;
+  transform: none !important;
+  transition: none !important;
+  animation: none !important;
+  contain: layout paint;
+}
+
+/* The prototype's internal resize handle stores a fixed size in localStorage.
+   The extension window is the source of truth, so it must never override it. */
+.resize-handle {
+  display: none !important;
+}

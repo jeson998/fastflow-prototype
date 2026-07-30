@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "FastFlow Capture",
+  "version": "0.1.4",
+  "description": "Capture selected web content into FastFlow.",
+  "permissions": ["storage", "contextMenus"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Open FastFlow" },
+  "content_scripts": [{ "matches": ["http://*/*", "https://*/*"], "js": ["content.js"], "run_at": "document_idle" }]
+}

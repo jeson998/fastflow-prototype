@@ -1787,27 +1787,46 @@
      ================================================================== */
   const kanbanSort={
     pending:null,active:null,point:null,raf:0,suppressClickUntil:0,
-    animations:new WeakMap(),layoutRects:new WeakMap(),settleTimer:0
+    animations:new WeakMap(),layoutRects:new Map(),dropZone:null
   };
   const kanbanReducedMotion=()=>window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const kanbanInteractiveTarget=target=>target.closest?.('button,input,textarea,select,a,[contenteditable="true"]');
   const kanbanCards=zone=>[...zone.children].filter(el=>
     el.classList?.contains('kcard')&&!el.classList.contains('ff-drag-source')
   );
+  const snapshotRect=element=>{
+    const rect=element.getBoundingClientRect();
+    return {left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom,width:rect.width,height:rect.height};
+  };
+  function cacheKanbanLayout(){
+    kanbanSort.layoutRects.clear();
+    $$('.kb-cards .kcard:not(.ff-drag-source)').forEach(el=>
+      kanbanSort.layoutRects.set(el,snapshotRect(el))
+    );
+  }
+  function shiftKanbanLayout({x=0,y=0},scope){
+    kanbanSort.layoutRects.forEach((rect,card)=>{
+      if(scope&&!scope.contains(card))return;
+      kanbanSort.layoutRects.set(card,{
+        ...rect,left:rect.left+x,right:rect.right+x,top:rect.top+y,bottom:rect.bottom+y
+      });
+    });
+  }
   function measureKanbanCards(){
     const first=new Map();
     $$('.kb-cards .kcard:not(.ff-drag-source)').forEach(el=>{
-      first.set(el,el.getBoundingClientRect());
+      first.set(el,snapshotRect(el));
       kanbanSort.animations.get(el)?.cancel();
     });
     return first;
   }
   function animateKanbanFlip(first){
-    if(kanbanReducedMotion())return;
+    const reducedMotion=kanbanReducedMotion();
     first.forEach((from,el)=>{
       if(!el.isConnected)return;
-      const to=el.getBoundingClientRect();
+      const to=snapshotRect(el);
       kanbanSort.layoutRects.set(el,to);
+      if(reducedMotion)return;
       const dx=from.left-to.left,dy=from.top-to.top;
       if(Math.abs(dx)<.5&&Math.abs(dy)<.5)return;
       kanbanSort.animations.get(el)?.cancel();
@@ -1815,7 +1834,7 @@
       const animation=el.animate([
         {transform:`translate3d(${dx}px,${dy}px,0)`},
         {transform:'translate3d(0,0,0)'}
-      ],{duration:190,easing:'cubic-bezier(.2,.82,.2,1)',fill:'both'});
+      ],{duration:230,easing:'cubic-bezier(.2,.78,.2,1)',fill:'both'});
       kanbanSort.animations.set(el,animation);
       animation.onfinish=animation.oncancel=()=>{
         el.classList.remove('ff-flip-animating');
@@ -1824,8 +1843,9 @@
     });
   }
   function setKanbanDropZone(zone){
-    $$('.kb-cards.ff-drop-active').forEach(el=>el.classList.toggle('ff-drop-active',el===zone));
-    zone?.classList.add('ff-drop-active');
+    if(kanbanSort.dropZone===zone)return;
+    kanbanSort.dropZone?.classList.remove('ff-drop-active');
+    kanbanSort.dropZone=zone||null;
   }
   function currentLogicalNext(ph,source){
     let next=ph.nextElementSibling;
@@ -1857,25 +1877,31 @@
   function kanbanAutoScroll(point,zone){
     let moved=false;
     if(zone){
-      const rect=zone.getBoundingClientRect(),edge=Math.min(64,Math.max(34,rect.height*.16));
+      const drag=kanbanSort.active;
+      const rect=drag?.zoneBounds.get(zone)||snapshotRect(zone),edge=Math.min(64,Math.max(34,rect.height*.16));
       let velocity=0;
       if(point.y<rect.top+edge)velocity=-Math.pow((rect.top+edge-point.y)/edge,1.35)*18;
       else if(point.y>rect.bottom-edge)velocity=Math.pow((point.y-(rect.bottom-edge))/edge,1.35)*18;
       if(velocity&&((velocity<0&&zone.scrollTop>0)||(velocity>0&&zone.scrollTop<zone.scrollHeight-zone.clientHeight))){
-        zone.scrollTop+=velocity;moved=true;
+        const before=zone.scrollTop;
+        zone.scrollTop+=velocity;
+        const delta=zone.scrollTop-before;
+        if(delta){shiftKanbanLayout({y:-delta},zone);moved=true}
       }
     }
     const board=$('#board');
     if(board){
-      const rect=board.getBoundingClientRect(),edge=56;
+      const rect=kanbanSort.active?.boardBounds||snapshotRect(board),edge=56;
       let velocity=0;
       if(point.x<rect.left+edge)velocity=-Math.pow((rect.left+edge-point.x)/edge,1.3)*16;
       else if(point.x>rect.right-edge)velocity=Math.pow((point.x-(rect.right-edge))/edge,1.3)*16;
       if(velocity&&((velocity<0&&board.scrollLeft>0)||(velocity>0&&board.scrollLeft<board.scrollWidth-board.clientWidth))){
-        board.scrollLeft+=velocity;moved=true;
+        const before=board.scrollLeft;
+        board.scrollLeft+=velocity;
+        const delta=board.scrollLeft-before;
+        if(delta){shiftKanbanLayout({x:-delta});moved=true}
       }
     }
-    if(moved)kanbanSort.layoutRects=new WeakMap();
     return moved;
   }
   function runKanbanDragFrame(){
@@ -1883,7 +1909,7 @@
     const drag=kanbanSort.active,point=kanbanSort.point;
     if(!drag||!point)return;
     drag.mirror.style.transform=
-      `translate3d(${point.x-drag.offsetX}px,${point.y-drag.offsetY}px,0) rotate(.35deg) scale(1.012)`;
+      `translate3d(${point.x-drag.offsetX}px,${point.y-drag.offsetY}px,0) scale(1.006)`;
     const hit=document.elementFromPoint(point.x,point.y);
     const zone=hit?.closest?.('.kb-cards');
     if(zone)moveKanbanPlaceholder(zone,point.y);
@@ -1905,13 +1931,16 @@
     source.setAttribute('aria-grabbed','true');
 
     const mirror=source.cloneNode(true);
-    mirror.classList.remove('ff-drag-source','dragging');
+    mirror.classList.remove('ff-drag-source','dragging','row-in','ff-flip-animating');
     mirror.classList.add('ff-drag-mirror');
     mirror.removeAttribute('draggable');
     mirror.removeAttribute('aria-grabbed');
     mirror.style.width=`${rect.width}px`;
     mirror.style.height=`${rect.height}px`;
-    mirror.style.transform=`translate3d(${rect.left}px,${rect.top}px,0) rotate(0deg) scale(1)`;
+    mirror.style.animation='none';
+    mirror.style.transform=
+      `translate3d(${event.clientX-pending.offsetX}px,${event.clientY-pending.offsetY}px,0) scale(1.006)`;
+    mirror.classList.add('ff-drag-mirror-ready');
     document.body.appendChild(mirror);
 
     const task=S.tasks.find(item=>item.id===pending.id);
@@ -1919,11 +1948,14 @@
       id:pending.id,source,mirror,placeholder,
       originParent:source.parentElement,originColumn:task?.column||source.parentElement.dataset.col||'',
       originRect:rect,zone:source.parentElement.classList.contains('kb-cards')?source.parentElement:null,
-      offsetX:pending.offsetX,offsetY:pending.offsetY,lastSortY:event.clientY
+      offsetX:pending.offsetX,offsetY:pending.offsetY,lastSortY:event.clientY,
+      zoneBounds:new Map($$('.kb-cards').map(zone=>[zone,snapshotRect(zone)])),
+      boardBounds:$('#board')?snapshotRect($('#board')):null
     };
     kanbanSort.suppressClickUntil=performance.now()+500;
     document.body.classList.add('ff-kanban-dragging');
     setKanbanDropZone(kanbanSort.active.zone);
+    cacheKanbanLayout();
     kanbanSort.point={x:event.clientX,y:event.clientY};
     scheduleKanbanDragFrame();
   }
@@ -1963,17 +1995,20 @@
     }
     return changed;
   }
-  function cleanupKanbanDrag(drag){
+  function cleanupKanbanDrag(drag,{discardSource=false}={}){
     drag.mirror.remove();
-    drag.source.classList.remove('ff-drag-source');
-    drag.source.removeAttribute('aria-grabbed');
-    drag.source.draggable=false;
+    if(discardSource)drag.source.remove();
+    else{
+      drag.source.classList.remove('ff-drag-source');
+      drag.source.removeAttribute('aria-grabbed');
+      drag.source.draggable=false;
+    }
     document.body.classList.remove('ff-kanban-dragging');
     setKanbanDropZone(null);
     kanbanSort.active=null;
     kanbanSort.pending=null;
     kanbanSort.point=null;
-    kanbanSort.layoutRects=new WeakMap();
+    kanbanSort.layoutRects.clear();
   }
   function finishKanbanDrag(cancelled=false){
     const drag=kanbanSort.active;
@@ -2013,16 +2048,14 @@
     const settle=()=>{
       if(!kanbanSort.active||kanbanSort.active!==drag)return;
       const changed=!cancelled&&targetZone?commitKanbanOrder(drag.id,targetColumn,beforeId):false;
-      drag.placeholder.replaceWith(drag.source);
-      cleanupKanbanDrag(drag);
-      if(!kanbanReducedMotion()){
-        drag.source.animate([
-          {transform:'scale(.982)',opacity:.82},
-          {transform:'scale(1)',opacity:1}
-        ],{duration:170,easing:'cubic-bezier(.2,.88,.24,1)'});
+      if(changed){
+        drag.placeholder.remove();
+        cleanupKanbanDrag(drag,{discardSource:true});
+        renderBoard();
+      }else{
+        drag.placeholder.replaceWith(drag.source);
+        cleanupKanbanDrag(drag);
       }
-      clearTimeout(kanbanSort.settleTimer);
-      if(changed)kanbanSort.settleTimer=setTimeout(()=>renderBoard(),190);
     };
     landing.onfinish=settle;
     landing.oncancel=settle;

@@ -9,8 +9,7 @@
   ],
   "scripts": {
     "dev": "npm run dev --workspace=@fastflow/web",
-    "build": "npm run build --workspace=@fastflow/web && npm run build --workspace=@fastflow/api && npm run build --workspace=@fastflow/desktop",
-    "build:windows": "cd apps/desktop/src-tauri && npm exec tauri build -- --bundles msi",
+    "build": "npm run build --workspace=@fastflow/web && npm run build --workspace=@fastflow/api && npm run build --workspace=@fastflow/chrome-extension && npm run build --workspace=@fastflow/utools && npm run build --workspace=@fastflow/desktop && npm run build --workspace=@fastflow/mobile",
     "lint": "eslint .",
     "format:check": "prettier --check .",
     "format": "prettier --write .",

@@ -1364,7 +1364,13 @@ button,input,textarea,select{font-synthesis:none}
   .insight-tabs button{flex:1;white-space:nowrap}
 }
 </style>
-<link rel="stylesheet" href="fastflow-v8.css?v=20260729-ui1">
+<link rel="stylesheet" href="fastflow-v8.css?v=20260730-dnd3">
+<link rel="stylesheet" href="fastflow-todoist-theme.css?v=20260730">
+<script>
+if(new URLSearchParams(location.search).get("theme")==="todoist"){
+  document.documentElement.dataset.ffTheme="todoist";
+}
+</script>
 </head>
 <body>
 
@@ -3620,6 +3626,6 @@ setTimeout(updateSegInd,160);
   safeStorageRemove(sessionStorage,RECOVERY_SESSION_KEY);
 })();
 </script>
-<script src="fastflow-v8.js?v=20260729-ui1"></script>
+<script src="fastflow-v8.js?v=20260730-dnd3"></script>
 </body>
 </html>
