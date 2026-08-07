@@ -1,0 +1,159 @@
+/* Stitch source-of-truth: TaskFlow - modern todo workspace. */
+html[data-fastflow-host="desktop"] .popup {
+  --st-surface:#f8f9fa;
+  --st-surface-low:#f3f4f5;
+  --st-surface-container:#edeeef;
+  --st-surface-high:#e7e8e9;
+  --st-surface-highest:#e1e3e4;
+  --st-surface-white:#ffffff;
+  --st-text:#191c1d;
+  --st-text-variant:#45464d;
+  --st-outline:#76777d;
+  --st-outline-variant:#c6c6cd;
+  --st-primary:#000000;
+  --st-teal:#0c9488;
+  --st-teal-soft:rgba(12,148,136,.1);
+  --st-error:#ba1a1a;
+  font-family:Inter,"PingFang SC","Microsoft YaHei",sans-serif !important;
+  color:var(--st-text) !important;
+  background:var(--st-surface) !important;
+}
+html[data-fastflow-host="desktop"] .popup .pop-input {
+  display:flex; align-items:center; gap:24px; min-height:72px; padding:8px max(32px,calc((100% - 1280px)/2));
+  border-bottom:1px solid rgba(198,198,205,.3); background:rgba(248,249,250,.8);
+  backdrop-filter:blur(12px);
+}
+html[data-fastflow-host="desktop"] .popup .input-row {
+  flex:0 1 672px !important; width:672px !important; max-width:672px !important; height:44px !important; padding:0 12px; gap:12px;
+  border:1px solid rgba(255,255,255,.4); border-radius:16px;
+  background:rgba(255,255,255,.6);
+  box-shadow:inset 2px 2px 5px rgba(0,0,0,.03),inset -2px -2px 5px rgba(255,255,255,.8);
+}
+html[data-fastflow-host="desktop"] .popup .target-chip { display:none !important; }
+/* Stitch app bar uses the badge slot as the edit_square affordance. */
+html[data-fastflow-host="desktop"] .popup .brand-badge {
+  display:flex !important; flex:0 0 28px !important; width:28px !important; height:28px !important; align-items:center; justify-content:center;
+  border:0 !important; border-radius:0 !important; background:transparent !important; color:var(--st-text-variant) !important;
+  box-shadow:none !important;
+}
+html[data-fastflow-host="desktop"] .popup .brand-badge svg { display:none !important; }
+html[data-fastflow-host="desktop"] .popup .brand-badge::before {
+  content:"edit_square"; font-family:"Material Symbols Outlined", sans-serif; font-size:24px; line-height:1; font-weight:400;
+}
+html[data-fastflow-host="desktop"] .popup #qp-input { height:34px; color:var(--st-text); font-size:16px; }
+html[data-fastflow-host="desktop"] .popup #qp-input::placeholder { color:var(--st-outline); opacity:.52; }
+html[data-fastflow-host="desktop"] .popup .search-trigger {
+  height:32px; margin-left:auto; padding:0 4px; border:0; background:transparent; color:var(--st-text-variant);
+}
+html[data-fastflow-host="desktop"] .popup .search-trigger span { display:none; }
+html[data-fastflow-host="desktop"] .popup .search-trigger::before {
+  content:"/"; display:inline-flex; margin-right:8px; padding:2px 6px; border:1px solid rgba(118,119,125,.25);
+  border-radius:4px; background:var(--st-surface-white); color:var(--st-outline); font-size:12px;
+}
+html[data-fastflow-host="desktop"] .popup .search-trigger kbd {
+  padding:3px 7px; border:1px solid rgba(118,119,125,.25); border-bottom-width:1px; border-radius:4px;
+  background:var(--st-surface-white); color:var(--st-text-variant); font-size:12px;
+}
+html[data-fastflow-host="desktop"] .popup .reference-top-actions { display:flex; align-items:center; gap:8px; margin-left:auto; }
+html[data-fastflow-host="desktop"] .popup .reference-icon,
+html[data-fastflow-host="desktop"] .popup .reference-language {
+  display:inline-flex; align-items:center; justify-content:center; min-width:40px; height:40px; padding:0 8px;
+  border:0; border-radius:12px; color:var(--st-text-variant); background:transparent; cursor:pointer;
+}
+html[data-fastflow-host="desktop"] .popup .reference-icon:hover,
+html[data-fastflow-host="desktop"] .popup .reference-language:hover { background:var(--st-surface-high); color:var(--st-text); }
+html[data-fastflow-host="desktop"] .popup .reference-language { gap:7px; font-size:14px; }
+html[data-fastflow-host="desktop"] .popup .reference-language span:first-child { display:inline-flex; width:20px; height:16px; align-items:center; justify-content:center; border-radius:3px; color:#fff; background:#e21b12; font-size:11px; }
+html[data-fastflow-host="desktop"] .popup .reference-language b { font-size:14px; font-weight:500; }
+html[data-fastflow-host="desktop"] .popup .reference-language::after { content:"⌄"; font-size:13px; }
+html[data-fastflow-host="desktop"] .popup .reference-avatar {
+  display:grid; width:42px; height:42px; place-items:center; margin-left:8px; border:2px solid var(--st-text);
+  border-radius:999px; background:var(--st-surface-high); color:var(--st-text); font-size:11px; font-weight:700; overflow:hidden;
+}
+html[data-fastflow-host="desktop"] .popup .reference-avatar img { width:100%; height:100%; object-fit:cover; }
+html[data-fastflow-host="desktop"] .popup .desktop-close { top:10px; right:12px; width:30px; height:30px; border:0; background:transparent; }
+html[data-fastflow-host="desktop"] .popup .mode-bar {
+  display:flex; align-items:center; min-height:56px; padding:0 max(32px,calc((100% - 1280px)/2)); border:0;
+  border-bottom:1px solid rgba(198,198,205,.3); background:rgba(248,249,250,.5);
+}
+html[data-fastflow-host="desktop"] .popup .seg {
+  display:flex; align-self:stretch; gap:32px !important; padding:0 !important; border:0 !important;
+  border-radius:0 !important; background:transparent !important; box-shadow:none !important;
+}
+html[data-fastflow-host="desktop"] .popup .seg-ind { display:none !important; }
+html[data-fastflow-host="desktop"] .popup .seg button,
+html[data-fastflow-host="desktop"] .popup .seg button.on {
+  position:relative; display:flex; align-items:center; align-self:stretch; gap:8px; min-height:56px; height:56px;
+  padding:0 !important; border:0 !important; border-radius:0 !important; outline:0 !important;
+  background:transparent !important; box-shadow:none !important; color:var(--st-text-variant) !important;
+  font-size:16px !important; font-weight:500 !important;
+}
+html[data-fastflow-host="desktop"] .popup .seg button.on { color:var(--st-text) !important; font-weight:700 !important; }
+html[data-fastflow-host="desktop"] .popup .seg button.on::after {
+  content:""; position:absolute; right:0; bottom:0; left:0; display:block !important; height:2px; background:var(--st-primary) !important;
+}
+html[data-fastflow-host="desktop"] .popup .seg button::before { display:none !important; }
+html[data-fastflow-host="desktop"] .popup .seg button .ic { width:22px; height:22px; }
+html[data-fastflow-host="desktop"] .popup .seg .seg-badge { min-width:20px; height:20px; border-radius:999px; background:var(--st-error) !important; color:#fff !important; font-size:11px; }
+html[data-fastflow-host="desktop"] .popup .mode-bar .theme-toggle { display:none !important; }
+html[data-fastflow-host="desktop"] .popup .mode-bar .gear-btn,
+html[data-fastflow-host="desktop"] .popup .mode-bar .view-more { min-width:40px; height:40px; border:0 !important; border-radius:12px; background:transparent !important; color:var(--st-text-variant); }
+html[data-fastflow-host="desktop"] .popup .mode-bar .gear-btn:hover,
+html[data-fastflow-host="desktop"] .popup .mode-bar .view-more:hover { background:var(--st-surface-high) !important; color:var(--st-text); }
+html[data-fastflow-host="desktop"] .popup .views { background:var(--st-surface); }
+/* Content canvas: max 896px, outer page capped at 1280px padding logic in bar/input. */
+html[data-fastflow-host="desktop"] .popup :is(.notes-list,.todo-scroll,.books-wrap,.settings-wrap,.overview-page,.calendar-page) {
+  box-sizing:border-box !important;
+  width:min(896px,calc(100% - 64px)) !important;
+  max-width:896px !important;
+  margin-left:auto !important;
+  margin-right:auto !important;
+}
+html[data-fastflow-host="desktop"] .popup .views {
+  display:flex; flex-direction:column; min-height:0; overflow:hidden;
+}
+html[data-fastflow-host="desktop"] .popup .view-page,
+html[data-fastflow-host="desktop"] .popup .notes-page {
+  min-height:0; overflow:auto;
+}
+html[data-fastflow-host="desktop"] .popup .notes-head,
+html[data-fastflow-host="desktop"] .popup .notes-filter { display:none !important; }
+html[data-fastflow-host="desktop"] .popup #pageNotes .notes-list {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:24px; row-gap:0; align-content:start;
+  padding:48px 0 80px !important; overflow:auto;
+}
+html[data-fastflow-host="desktop"] .popup .note-date { padding:0 0 18px; color:var(--st-text); font-size:24px; line-height:1.3; font-weight:600; letter-spacing:-.02em; }
+html[data-fastflow-host="desktop"] .popup .note-date.yesterday,
+html[data-fastflow-host="desktop"] .popup .note-date.today { grid-column:1/-1; }
+html[data-fastflow-host="desktop"] .popup .note-date.today { margin-top:56px; }
+html[data-fastflow-host="desktop"] .popup .note-date::after { margin-left:8px; padding:4px 8px; border-radius:6px; color:var(--st-outline); background:var(--st-surface-high); content:"YESTERDAY"; font-size:11px; font-weight:700; letter-spacing:.04em; }
+html[data-fastflow-host="desktop"] .popup .note-date.today::after { content:"TODAY"; color:var(--st-teal); background:var(--st-teal-soft); }
+html[data-fastflow-host="desktop"] .popup .note-row,
+html[data-fastflow-host="desktop"] .popup .note-row.today-note {
+  box-sizing:border-box; grid-column:1/-1; min-height:116px; margin:0 0 24px; padding:24px; gap:16px; border:1px solid rgba(198,198,205,.5); border-radius:16px;
+  background:rgba(255,255,255,.6); box-shadow:0 1px 2px rgba(25,28,29,.03); transition:box-shadow .2s,background .2s;
+}
+html[data-fastflow-host="desktop"] .popup .note-row.today-note { grid-column:span 1; min-height:116px; }
+html[data-fastflow-host="desktop"] .popup .note-row:hover { background:var(--st-surface-white); box-shadow:0 10px 24px rgba(25,28,29,.06); transform:none; }
+html[data-fastflow-host="desktop"] .popup .note-mark { width:40px; height:40px; border-radius:12px; background:rgba(255,218,214,.35); color:var(--st-error); }
+html[data-fastflow-host="desktop"] .popup .note-copy { color:var(--st-text); font-size:18px; line-height:1.6; font-weight:400; }
+html[data-fastflow-host="desktop"] .popup .note-meta { display:flex; align-items:center; gap:12px; margin-top:8px; color:var(--st-outline); font-size:12px; }
+html[data-fastflow-host="desktop"] .popup .note-tags span { padding:3px 8px; border:0; border-radius:999px; background:var(--st-surface-high); color:var(--st-text-variant); }
+html[data-fastflow-host="desktop"] .popup .note-meta .flow { padding:3px 8px; border-radius:999px; background:var(--st-teal-soft); color:var(--st-teal); }
+html[data-fastflow-host="desktop"] .popup .stitch-focus-card {
+  width:100%; max-width:896px; min-height:192px; margin:0 auto 48px; padding:48px 24px; display:flex; flex-direction:column; align-items:center; justify-content:center;
+  border:1px solid rgba(255,255,255,.4); border-radius:24px; background:rgba(255,255,255,.6); text-align:center;
+  box-shadow:0 20px 40px rgba(0,0,0,.04); backdrop-filter:blur(12px);
+}
+html[data-fastflow-host="desktop"] .popup .stitch-focus-card h3 { margin:0 0 8px; color:var(--st-primary); font-size:32px; line-height:1.2; font-weight:600; letter-spacing:-.02em; }
+html[data-fastflow-host="desktop"] .popup .stitch-focus-card p { max-width:540px; margin:0; color:var(--st-text-variant); font-size:16px; line-height:1.5; }
+html[data-fastflow-host="desktop"] .popup :is(#pageTodo .todo-scroll,#pageBooks .books-wrap,#pageSettings .settings-wrap,#pageOverview .overview-page,#pageCalendar .calendar-page) { padding:48px 0 80px; }
+html[data-fastflow-host="desktop"] .popup #pageKanban .kanban-wrap { width:100%; height:100%; padding:24px 32px; }
+@media(max-width:760px){
+  html[data-fastflow-host="desktop"] .popup .pop-input { padding:8px 16px; }
+  html[data-fastflow-host="desktop"] .popup .mode-bar { padding:0 16px; }
+  html[data-fastflow-host="desktop"] .popup .seg { gap:14px !important; }
+  html[data-fastflow-host="desktop"] .popup :is(.notes-list,.todo-scroll,.books-wrap,.settings-wrap,.overview-page,.calendar-page) { width:calc(100% - 32px); }
+  html[data-fastflow-host="desktop"] .popup .notes-list { grid-template-columns:1fr; }
+  html[data-fastflow-host="desktop"] .popup .note-row.today-note { grid-column:1; }
+}

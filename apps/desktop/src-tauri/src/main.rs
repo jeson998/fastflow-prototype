@@ -3,7 +3,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{fs, path::PathBuf};
 use tauri::{Manager, State};
-use tauri_plugin_global_shortcut::GlobalShortcutExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 struct AppState {
     database_path: PathBuf,
@@ -45,6 +45,24 @@ fn save_workspace_state(payload: String, state: State<'_, AppState>) -> Result<(
     Ok(())
 }
 
+#[tauri::command]
+fn hide_window(window: tauri::Window) -> Result<(), String> {
+    window.hide().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn close_window(window: tauri::Window) -> Result<(), String> {
+    window.close().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn resize_window(window: tauri::Window, width: f64, height: f64) -> Result<(), String> {
+    window
+        .set_size(tauri::Size::Logical(tauri::LogicalSize::new(width, height)))
+        .map_err(|error| error.to_string())?;
+    window.center().map_err(|error| error.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
@@ -60,10 +78,17 @@ fn main() {
                 .plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
             app.global_shortcut().on_shortcut(
                 "CommandOrControl+Shift+Space",
-                move |_app, _shortcut, _event| {
+                move |_app, _shortcut, event| {
+                    if event.state != ShortcutState::Pressed {
+                        return;
+                    }
                     if let Some(window) = handle.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.set_focus();
+                        if window.is_visible().unwrap_or(false) {
+                            let _ = window.hide();
+                        } else {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
                     }
                 },
             )?;
@@ -71,7 +96,10 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             load_workspace_state,
-            save_workspace_state
+            save_workspace_state,
+            hide_window,
+            close_window,
+            resize_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running FastFlow");

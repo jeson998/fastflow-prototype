@@ -5,6 +5,7 @@
   "identifier": "com.fastflow.desktop",
   "build": { "frontendDist": "../dist", "beforeBuildCommand": "npm run build --workspace=@fastflow/desktop" },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "label": "main",
@@ -13,8 +14,8 @@
         "height": 800,
         "minWidth": 800,
         "minHeight": 600,
-        "decorations": true,
-        "shadow": true,
+        "decorations": false,
+        "shadow": false,
         "resizable": true
       }
     ],
