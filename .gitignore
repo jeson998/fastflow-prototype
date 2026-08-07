@@ -13,6 +13,7 @@ ehthumbs.db
 
 # Agent / local tool session state (not product source)
 .workbuddy/
+opencode.jsonc
 
 # Browser test artifacts
 .playwright-cli/
