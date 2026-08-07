@@ -191,7 +191,7 @@
   };
   save();
 
-  document.title='快流 FastFlow · Obsidian Atelier';
+  document.title='快流 FastFlow';
   const tip=$('#invokeTip');
   if(tip)tip.innerHTML=tip.innerHTML.replace(/SnapDo/g,'快流 FastFlow');
 

@@ -2,8 +2,10 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>快流 FastFlow · Obsidian Atelier</title>
+<title>快流 FastFlow</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 html{font-size:14px}
@@ -17,6 +19,7 @@ body{
 kbd{font-family:inherit;font-size:10.5px;background:var(--kbd-bg,#fff);border:1px solid var(--kbd-bd,#dde1e8);border-bottom-width:2px;border-radius:4px;padding:1px 5px;color:var(--kbd-tx,#5b6472)}
 button{font-family:inherit;cursor:pointer}
 input{font-family:inherit}
+.desktop-close{display:none}
 
 /* ============ 场景背景（任意工作窗口） ============ */
 .stage{position:fixed;inset:0;display:flex;flex-direction:column;background:#1e2128}
@@ -610,7 +613,7 @@ input{font-family:inherit}
 .view-more{width:30px;height:30px;margin-left:auto}
 .search-trigger{height:32px;padding:0 10px;gap:7px;font-size:11px;margin-left:auto}
 .view-more:hover,.search-trigger:hover{background:var(--hover);border-color:var(--brand);color:var(--brand)}
-.view-menu{position:absolute;right:16px;top:92px;z-index:70;min-width:180px;padding:6px;background:var(--panel);border:1px solid var(--bd2);border-radius:12px;box-shadow:0 18px 42px rgba(15,23,42,.18);display:none}
+.view-menu{position:fixed;right:auto;top:auto;z-index:70;min-width:180px;padding:6px;background:var(--panel);border:1px solid var(--bd2);border-radius:12px;box-shadow:0 18px 42px rgba(15,23,42,.18);display:none}
 .view-menu.open{display:block;animation:ddIn .16s cubic-bezier(.2,.9,.3,1.1)}
 .view-menu button{width:100%;border:0;background:none;text-align:left;color:var(--tx);padding:10px 11px;border-radius:8px;display:flex;gap:9px;align-items:center;font-size:12px;cursor:pointer}
 .view-menu button:hover{background:var(--hover);color:var(--brand)}
@@ -1463,14 +1466,21 @@ if(new URLSearchParams(location.search).get("theme")==="todoist"){
 
   <!-- ======= 弹出窗体 ======= -->
   <div class="popup mode-notes showing" id="popup" data-theme="light">
+    <button class="desktop-close" id="desktopClose" type="button" aria-label="关闭 FastFlow" title="关闭 FastFlow">×</button>
 
-    <div class="pop-input">
+    <div class="pop-input" data-tauri-drag-region>
       <div class="input-row">
         <span class="brand-badge"><svg><use href="#i-zap"/></svg></span>
         <input id="qp-input" placeholder="记下一件事…  #项目 @成员 !优先级 ^日期 · / 命令" autocomplete="off">
         <button class="target-chip" id="targetChip" title="Tab 切换落点"><span id="targetText">未归类待办</span><span class="swap">⇄ Tab</span></button>
-        <button class="search-trigger" id="searchTrigger" title="搜索 Ctrl+K"><svg class="ic sm"><use href="#i-search"/></svg><span>搜索</span><kbd>⌘K</kbd></button>
+        <button class="search-trigger" id="searchTrigger" title="搜索 Ctrl+K"><svg class="ic sm"><use href="#i-search"/></svg><span>搜索</span><kbd>Ctrl+K</kbd></button>
       </div>
+        <div class="reference-top-actions" aria-label="app actions">
+          <button type="button" class="reference-icon" data-reference-theme title="theme"><svg class="ic sm"><use href="#i-theme"/></svg></button>
+          <button type="button" class="reference-language" title="language"><span>▦</span><b>中</b><span>⌄</span></button>
+          <button type="button" class="reference-icon" data-reference-settings title="settings"><svg class="ic sm"><use href="#i-gear"/></svg></button>
+          <div class="reference-avatar" aria-label="user"><img alt="" src="https://lh3.googleusercontent.com/aida-public/AB6AXuCTIfeKQi_r_S4hDk3rHbzEIYl6140pr8VYIdKyU5bD_hvi1hTJLTSTYpESUnfCdMsnq69W0y8h0H_ZgaopAqPw_UX1IUpvF0R4-ZwShfl6dut-bszkiQw7dDwviV_hPNo0eApZn0DMjgyLPSiM4UB25BN5BKm-lMbFy4pUx5eKuSxYuZstg7DInWccUgPwV6d88psYLiObSttXr2ZFid5BlGSnIKyKk_S3YU24KUxKUYLYvO2AtMam" /></div>
+        </div>
       <div class="parse-row" id="parseRow"></div>
     </div>
 
@@ -2457,6 +2467,11 @@ qpInput.addEventListener('keydown',e=>{
   if(e.key==='Enter'){
     const v=qpInput.value.trim();if(!v)return;
     if(v.startsWith('/')){runCommand(v);return}
+    const parsed=window.FastFlowCaptureParser?.parseCapture(v);
+    if(parsed?.needsConfirmation&&!window.confirm('捕获结果存在歧义，仍按识别结果写入吗？'))return;
+    if(parsed?.kind==='note'){window.snapdoCreateNote?.(parsed.title||v);return}
+    if(parsed?.kind==='bill'&&parsed.amount){createBill({amount:parsed.amount,dir:parsed.direction||'out',title:parsed.title,cat:parsed.category||guessCat(parsed.title,parsed.direction||'out'),projId:null});return}
+    if(parsed?.kind==='mixed'){parsed.components.forEach(item=>{if(item.kind==='bill'&&item.amount)createBill({amount:item.amount,dir:item.direction||'out',title:item.title,cat:item.category||guessCat(item.title,item.direction||'out'),projId:null});else if(item.kind==='note')window.snapdoCreateNote?.(item.title);else createFromInput(item.rawText)});return}
     const b=featureEnabled('books')?detectBill(v):null;
     if(b&&forceType!=='task'){createBill(b);return}
     const taskFeature=mode==='kanban'?'kanban':'todo';
@@ -2552,6 +2567,8 @@ function guessCat(title,dir){
 }
 /* 识别规则：¥金额 / 金额+元|块 / 带+-符号金额 / 无符号两位以上数字（防"改3个bug"误判） */
 function detectBill(v){
+  const shared=window.FastFlowCaptureParser?.parseCapture(v);
+  if(shared?.kind==='bill'&&shared.amount)return {amount:shared.amount,dir:shared.direction||'out',title:shared.title,cat:shared.category||guessCat(shared.title,shared.direction||'out'),projId:null};
   let m=v.match(/¥\s*([+-]?\d+(?:\.\d{1,2})?)/);
   if(!m)m=v.match(/([+-]?\d+(?:\.\d{1,2})?)\s*(?:元|块)/);
   if(!m)m=v.match(/([+-]\d+(?:\.\d{1,2})?)(?![\d.])/);
@@ -2703,6 +2720,16 @@ function renderBooks(animate){
   if(mode==='books')$('#footStat').textContent=`本月结余 ${net<0?'-':'+'}¥${fmtAmt(Math.abs(net))}`;
 }
 function createFromInput(v){
+  const shared=window.FastFlowCaptureParser?.parseCapture(v);
+  if(shared?.kind==='task'){
+    const tproj=shared.projectQuery?findProject(shared.projectQuery):null;
+    const tmem=shared.assigneeQuery?findMember(shared.assigneeQuery):member(S.me);
+    const wantsBoard=featureEnabled('kanban')&&(mode==='kanban'||targetProj||(tproj&&tproj.team));
+    const boardProject=(tproj&&tproj.team?tproj:proj(S.ui.boardProj))||S.projects.find(x=>x.team&&!x.archived);
+    const toBoard=wantsBoard&&!!boardProject;
+    const task={id:++S.seq,title:shared.title,proj:tproj?tproj.id:(toBoard?boardProject.id:null),assignee:tmem?tmem.id:S.me,prio:shared.priority,due:shared.dueText?parseDue(shared.dueText):null,column:toBoard?'week':null,done:false,subs:[],comments:[]};
+    S.tasks.push(task);recordActivity(toBoard?'创建看板卡片':'创建待办',shared.title,toBoard?'kanban':'task');save();qpInput.value='';parseRow.classList.remove('show');renderAll();toast(toBoard?'已创建并送入看板':'已添加到未归类待办');return;
+  }
   const p=v.match(/#([^\s#@!^]+)/),u=v.match(/@([^\s#@!^]+)/),
         pr=v.match(/!(高|中|低)/),du=v.match(/\^([^\s#@!^]+)/);
   const title=v.replace(/#[^\s#@!^]+/g,'').replace(/@[^\s#@!^]+/g,'')
@@ -2776,6 +2803,7 @@ function setMode(m){
   $('#pageSettings').classList.toggle('on',m==='settings');
   if(!S.ui.customSize){popup.style.width='';popup.style.height=''}
   if(m!=='settings'){renderTodo(true);renderBoard(true);renderBooks(true)}
+  window.dispatchEvent(new CustomEvent('fastflow-mode-change',{detail:m}));
   requestAnimationFrame(updateSegInd);
 }
 function updateSegInd(){
@@ -2821,7 +2849,10 @@ function matchHotkey(e,h){
   return e.ctrlKey===!!h.ctrl&&e.shiftKey===!!h.shift&&e.altKey===!!h.alt&&e.code===h.key;
 }
 document.addEventListener('keydown',e=>{
-  if(matchHotkey(e,S.settings.hotkey)){e.preventDefault();setVisible(!visible);return}
+  if(matchHotkey(e,S.settings.hotkey)){
+    if(window.__TAURI__)return;
+    e.preventDefault();setVisible(!visible);return
+  }
   if(!visible)return;
   if(e.key==='Escape'){
     if(dd.classList.contains('open')){closeDropdown();return}
@@ -2940,6 +2971,17 @@ handle.addEventListener('mousedown',e=>{
   document.addEventListener('mousemove',mv);document.addEventListener('mouseup',up);
 });
 if(S.ui.customSize){popup.style.width=S.ui.customSize.w;popup.style.height=S.ui.customSize.h}
+let nativeResizeTimer=0;
+window.addEventListener('resize',()=>{
+  if(performance.now()<(window.__fastflowIgnoreResizeUntil||0))return;
+  clearTimeout(nativeResizeTimer);
+  nativeResizeTimer=setTimeout(()=>{
+    S.ui.customSizes=S.ui.customSizes||{};
+    S.ui.customSizes[mode]={w:Math.round(innerWidth)+'px',h:Math.round(innerHeight)+'px'};
+    recordActivity('调整窗口尺寸',`${mode} · ${S.ui.customSizes[mode].w} × ${S.ui.customSizes[mode].h}`,'settings');save();
+    toast('尺寸已记住');
+  },600);
+});
 
 /* ==================================================================
    主题 / 全局渲染
@@ -3278,7 +3320,18 @@ setTimeout(updateSegInd,160);
   }
 
   $('#searchTrigger').onclick=openSearch;$('#searchLayer').addEventListener('click',e=>{if(e.target.id==='searchLayer')closeSearch()});$('#searchInput').addEventListener('input',e=>renderSearch(e.target.value));
-  $('#viewMoreBtn').onclick=e=>{$('#viewMenu').classList.toggle('open');e.stopPropagation()};document.addEventListener('click',e=>{if(!$('#viewMenu').contains(e.target)&&e.target!==$('#viewMoreBtn'))$('#viewMenu').classList.remove('open')});
+  $('#viewMoreBtn').onclick=e=>{
+    const menu=$('#viewMenu'), anchor=e.currentTarget, r=anchor.getBoundingClientRect();
+    menu.classList.toggle('open');
+    if(menu.classList.contains('open')){
+      const mr=menu.getBoundingClientRect(), gap=8;
+      const left=Math.min(Math.max(gap,r.right-mr.width),window.innerWidth-mr.width-gap);
+      const top=Math.min(r.bottom+gap,window.innerHeight-mr.height-gap);
+      menu.style.left=`${Math.max(gap,left)}px`;menu.style.top=`${Math.max(gap,top)}px`;
+    }
+    e.stopPropagation();
+  };
+  document.addEventListener('click',e=>{if(!$('#viewMenu').contains(e.target)&&e.target!==$('#viewMoreBtn'))$('#viewMenu').classList.remove('open')});
   $('#overviewBtn').onclick=()=>{$('#viewMenu').classList.remove('open');setMode('overview')};$('#calendarBtn').onclick=()=>{$('#viewMenu').classList.remove('open');setMode('calendar')};$('#activityBtn').onclick=()=>{$('#viewMenu').classList.remove('open');setMode('activity')};
 
   document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openSearch()}if(e.key==='Escape'){if($('#searchLayer').classList.contains('open')){closeSearch();return}if($('#billModal').classList.contains('open'))$('#billModal').classList.remove('open')}});
@@ -3354,9 +3407,9 @@ setTimeout(updateSegInd,160);
     let rows='',last='';
     list.forEach(n=>{
       const day=(n.createdAt||'').slice(0,10),group=day===TODAY?'今天':day===D(-1)?'昨天':day;
-      if(group!==last){last=group;rows+=`<div class="note-date">${esc(group)}</div>`}
+      if(group!==last){last=group;rows+=`<div class="note-date ${day===TODAY?'today':day===D(-1)?'yesterday':''}">${esc(group)}</div>`}
       const flow=noteFlow(n);
-      rows+=`<div class="note-row ${n.pinned?'pinned':''}" data-note="${n.id}">
+      rows+=`<div class="note-row ${n.pinned?'pinned':''} ${day===TODAY?'today-note':''}" data-note="${n.id}">
         <span class="note-mark">${ic('i-spark','ic')}</span>
         <div class="note-main"><div class="note-copy">${esc(n.content)}</div>
           <div class="note-meta"><span>${esc((n.createdAt||'').slice(11)||'刚刚')}</span>
@@ -3367,8 +3420,10 @@ setTimeout(updateSegInd,160);
       </div>`;
     });
     const intro=shouldShowNotesIntro(),policy=notesIntroPolicy();
+    const focusCard='<section class="stitch-focus-card"><h3>Focus on what matters.</h3><p>Your workspace is a temple of thought. Keep it clean, keep it clear.</p></section>';
     page.innerHTML=`${intro?`<div class="notes-head page-hint" id="notesIntro"><div class="notes-head-copy"><div class="eyebrow">闪念 · 捕捉与流转</div><h2>闪念箱</h2><p>先接住想法，再决定它应该流向哪里。</p></div><div class="notes-head-actions"><button class="notes-capture" id="noteCaptureBtn">${ic('i-plus','ic sm')}记一条</button>${policy.mode==='dismissible'?`<button class="notes-intro-close" id="notesIntroClose" aria-label="关闭闪念箱介绍" title="下次不再显示">${ic('i-x','ic sm')}</button>`:''}</div></div>`:''}
       <div class="notes-list">${rows||`<div class="notes-empty"><span class="empty-icon">${ic('i-spark','ic')}</span><b>闪念箱已经整理干净</b>直接输入想法并按 Enter 接住它。</div>`}</div>`;
+    page.insertAdjacentHTML('beforeend',focusCard);
     page.querySelectorAll('[data-note]').forEach(row=>row.onclick=()=>openNoteDetail(+row.dataset.note));
     $('#noteCaptureBtn')?.addEventListener('click',()=>{qpInput.placeholder='写下此刻的想法…  Enter 保存为闪念';qpInput.focus()});
     $('#notesIntroClose')?.addEventListener('click',dismissNotesIntro);
