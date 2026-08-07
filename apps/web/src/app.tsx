@@ -39,6 +39,7 @@ export function App() {
   const [view, setView] = useState<View>("overview");
   const [title, setTitle] = useState("");
   const [amount, setAmount] = useState("");
+  const [captureConfirmed, setCaptureConfirmed] = useState(false);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [bills, setBills] = useState<Bill[]>([]);
@@ -184,39 +185,38 @@ export function App() {
     event.preventDefault();
     setError("");
     try {
+      const parsed = intentPreview;
+      if (!parsed) return;
+      if (parsed.needsConfirmation && !captureConfirmed) {
+        setError("捕获结果存在歧义，请先确认识别类型。");
+        return;
+      }
       const common = {
         idGenerator: { next: createId },
         clock: { now: () => new Date() },
         deviceId: session?.deviceId ?? null,
       };
-      if (mode === "task") {
-        const parsed = intentPreview?.kind === "task" ? intentPreview : null;
-        const task = await createTask(
-          { title: parsed?.title ?? title, assigneeId: "me", priority: parsed?.priority },
-          { taskRepository, ...common },
-        );
-        setTasks((current) => [task, ...current]);
-        await enqueueChange("task", task);
-      } else if (mode === "note") {
-        const note = await createNote({ content: title }, { noteRepository, ...common });
-        setNotes((current) => [note, ...current]);
-        await enqueueChange("note", note);
-      } else {
-        const parsed = intentPreview?.kind === "bill" ? intentPreview : null;
-        const bill = await createBill(
-          {
-            title: parsed?.title || title,
-            amount: Number(amount) || parsed?.amount || 0,
-            direction: parsed?.direction ?? "out",
-            ownerId: "me",
-          },
-          { billRepository, ...common },
-        );
-        setBills((current) => [bill, ...current]);
-        await enqueueChange("bill", bill);
-      }
+      const createOne = async (item: NonNullable<typeof intentPreview>) => {
+        if (item.kind === "task") {
+          const task = await createTask({ title: item.title || title, assigneeId: "me", priority: item.priority }, { taskRepository, ...common });
+          setTasks((current) => [task, ...current]);
+          await enqueueChange("task", task);
+        } else if (item.kind === "note") {
+          const note = await createNote({ content: item.title || title, tags: item.tags }, { noteRepository, ...common });
+          setNotes((current) => [note, ...current]);
+          await enqueueChange("note", note);
+        } else if (item.kind === "bill") {
+          const bill = await createBill({ title: item.title || title, amount: Number(amount) || item.amount || 0, direction: item.direction ?? "out", ownerId: "me" }, { billRepository, ...common });
+          setBills((current) => [bill, ...current]);
+          await enqueueChange("bill", bill);
+        }
+      };
+      if (parsed.kind === "mixed") for (const item of parsed.components) await createOne(item);
+      else if (parsed.kind === "task" || parsed.kind === "note" || parsed.kind === "bill") await createOne(parsed);
+      else await createOne({ ...parsed, kind: mode, title: title || parsed.title });
       setTitle("");
       setAmount("");
+      setCaptureConfirmed(false);
       void synchronize();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "创建任务失败");
@@ -388,7 +388,7 @@ export function App() {
             <input
               id="capture-title-input"
               value={title}
-              onChange={(event) => setTitle(event.target.value)}
+              onChange={(event) => { setTitle(event.target.value); setCaptureConfirmed(false); setError(""); }}
               placeholder={
                 mode === "note"
                   ? "例如：下周联系设计师"
@@ -410,11 +410,16 @@ export function App() {
             ) : null}
             <button type="submit">{mode === "note" ? "保存闪念" : mode === "bill" ? "记一笔" : "创建任务"}</button>
           </div>
-          {intentPreview && mode !== "note" ? (
+          {intentPreview ? (
             <p className="intent-preview">
               {intentPreview.kind === "bill"
                 ? `识别为${intentPreview.direction === "in" ? "收入" : "支出"}：¥${intentPreview.amount}${intentPreview.projectQuery ? ` · #${intentPreview.projectQuery}` : ""}`
                 : `识别到任务${intentPreview.priority ? ` · ${intentPreview.priority === "high" ? "高优先级" : intentPreview.priority === "mid" ? "中优先级" : "低优先级"}` : ""}${intentPreview.dueText ? ` · ${intentPreview.dueText}` : ""}`}
+              {intentPreview.needsConfirmation ? (
+                <button type="button" className="text-button" onClick={() => { setCaptureConfirmed(true); setError(""); }}>
+                  确认此分类
+                </button>
+              ) : null}
             </p>
           ) : null}
           {error ? (
