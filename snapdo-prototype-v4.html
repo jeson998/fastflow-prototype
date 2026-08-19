@@ -603,12 +603,12 @@ input{font-family:inherit}
 
 /* ---------- v5 product layer: progressive disclosure ---------- */
 .view-page.mode-page{display:none!important;overflow:auto}
-.popup.mode-overview #pageOverview,.popup.mode-calendar #pageCalendar{display:flex!important}
-.popup.mode-overview .view-page:not(#pageOverview),.popup.mode-calendar .view-page:not(#pageCalendar){display:none!important}
+.popup.mode-overview #pageOverview,.popup.mode-activity #pageOverview,.popup.mode-calendar #pageCalendar{display:flex!important}
+.popup.mode-overview .view-page:not(#pageOverview),.popup.mode-activity .view-page:not(#pageOverview),.popup.mode-calendar .view-page:not(#pageCalendar){display:none!important}
 .popup.mode-notes #pageNotes{display:flex!important}
 .popup.mode-notes .view-page:not(#pageNotes){display:none!important}
-.popup.mode-overview .views,.popup.mode-calendar .views{display:block}
-.popup.mode-overview .mode-ctx,.popup.mode-calendar .mode-ctx,.popup.mode-notes .mode-ctx{display:none}
+.popup.mode-overview .views,.popup.mode-activity .views,.popup.mode-calendar .views{display:block}
+.popup.mode-overview .mode-ctx,.popup.mode-activity .mode-ctx,.popup.mode-calendar .mode-ctx,.popup.mode-notes .mode-ctx{display:none}
 .view-more,.search-trigger{border:1px solid var(--bd2);background:var(--input);color:var(--t2);border-radius:9px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:all .18s}
 .view-more{width:30px;height:30px;margin-left:auto}
 .search-trigger{height:32px;padding:0 10px;gap:7px;font-size:11px;margin-left:auto}
@@ -1139,16 +1139,6 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
   width:min(390px,46%);background:var(--bg2);color:var(--tx);border-color:var(--bd);
   box-shadow:-30px 0 70px color-mix(in srgb,var(--mask) 55%,transparent)
 }
-.popup[data-theme=light] .detail{
-  --bg:#f3efe7;--bg2:#eee8de;--bg3:#e6ded2;--panel:#faf6ee;--hover:#e9e2d7;
-  --input:#eae3d8;--tx:#25251f;--t2:#64625b;--t3:#89867d;--bd:#cbc3b6;--bd2:#ddd5c8;
-  --card:#faf6ee;--brand:#d16a49;--brand-deep:#a84f35;--brand-soft:rgba(209,106,73,.12)
-}
-.popup[data-theme=dark] .detail{
-  --bg:#1f201c;--bg2:#1b1c18;--bg3:#272823;--panel:#282924;--hover:#30312c;
-  --input:#292a25;--tx:#f0ebe2;--t2:#b4b0a7;--t3:#85857d;--bd:#41423b;--bd2:#353630;
-  --card:#282924;--brand:#d87957;--brand-deep:#efa082;--brand-soft:rgba(216,121,87,.14)
-}
 .detail-head,.detail-body{background:var(--bg2);border-color:var(--bd2)}
 .detail-mask{background:var(--mask)}
 .note-action{background:var(--panel)}
@@ -1475,12 +1465,6 @@ if(new URLSearchParams(location.search).get("theme")==="todoist"){
         <button class="target-chip" id="targetChip" title="Tab 切换落点"><span id="targetText">未归类待办</span><span class="swap">⇄ Tab</span></button>
         <button class="search-trigger" id="searchTrigger" title="搜索 Ctrl+K"><svg class="ic sm"><use href="#i-search"/></svg><span>搜索</span><kbd>Ctrl+K</kbd></button>
       </div>
-        <div class="reference-top-actions" aria-label="app actions">
-          <button type="button" class="reference-icon" data-reference-theme title="theme"><svg class="ic sm"><use href="#i-theme"/></svg></button>
-          <button type="button" class="reference-language" title="language"><span>▦</span><b>中</b><span>⌄</span></button>
-          <button type="button" class="reference-icon" data-reference-settings title="settings"><svg class="ic sm"><use href="#i-gear"/></svg></button>
-          <div class="reference-avatar" aria-label="user"><img alt="" src="https://lh3.googleusercontent.com/aida-public/AB6AXuCTIfeKQi_r_S4hDk3rHbzEIYl6140pr8VYIdKyU5bD_hvi1hTJLTSTYpESUnfCdMsnq69W0y8h0H_ZgaopAqPw_UX1IUpvF0R4-ZwShfl6dut-bszkiQw7dDwviV_hPNo0eApZn0DMjgyLPSiM4UB25BN5BKm-lMbFy4pUx5eKuSxYuZstg7DInWccUgPwV6d88psYLiObSttXr2ZFid5BlGSnIKyKk_S3YU24KUxKUYLYvO2AtMam" /></div>
-        </div>
       <div class="parse-row" id="parseRow"></div>
     </div>
 
@@ -1721,7 +1705,7 @@ function seed(){return {
     notifyDue:true, notifyMention:true, notifyDigest:false, notifySound:true,
     features:{notes:true,todo:true,kanban:true,books:true},
   },
-  ui:{boardProj:'kefu', todoFilter:'today', customSize:null, bookScope:'me', bookMine:false},
+  ui:{boardProj:'kefu', todoFilter:'today', customSize:null, customSizes:{}, bookScope:'me', bookMine:false},
   sync:{last:'刚刚'},
 }}
 const DEFAULT_STATE=seed();
@@ -1775,8 +1759,14 @@ function repairState(raw,{restoreLegacyEmpty=true}={}){
     hotkey:{...DEFAULT_STATE.settings.hotkey,...(st.hotkey||{})},
     voiceOrbHotkey:{...DEFAULT_STATE.settings.voiceOrbHotkey,...(st.voiceOrbHotkey||{})},
     features:{...DEFAULT_STATE.settings.features,...(st.features||{})}};
+  if(!['light','earth','dark'].includes(state.settings.theme))state.settings.theme='light';
   const ui=state.ui&&typeof state.ui==='object'?state.ui:{};
   state.ui={...cloneStatePart(DEFAULT_STATE.ui),...ui};
+  state.ui.customSizes=ui.customSizes&&typeof ui.customSizes==='object'&&!Array.isArray(ui.customSizes)?ui.customSizes:{};
+  if(!state.ui.customSizes.workspace){
+    const legacyWorkspace=state.ui.customSizes.notes||state.ui.customSizes.todo||state.ui.customSizes.books||state.ui.customSizes.settings||state.ui.customSize;
+    if(legacyWorkspace?.w&&legacyWorkspace?.h)state.ui.customSizes.workspace={w:legacyWorkspace.w,h:legacyWorkspace.h};
+  }
   const activeBoard=state.projects.find(p=>p.id===state.ui.boardProj&&p.team&&!p.archived)
     ||state.projects.find(p=>p.team&&!p.archived);
   state.ui.boardProj=activeBoard?activeBoard.id:null;
@@ -2287,7 +2277,8 @@ function renderSettings(){
       <div class="st-row"><div class="sl"><div class="t">关闭窗口时最小化到托盘</div></div>${tgl('tray')}</div>
       <div class="st-row"><div class="sl"><div class="t">主题</div><div class="d">本原型中真实切换，立即生效</div></div>
         <div class="st-inline">
-          <span class="radio ${st.theme==='light'?'on':''}" data-theme="light"><i></i>浅色</span>
+          <span class="radio ${st.theme==='light'?'on':''}" data-theme="light"><i></i>暖白</span>
+          <span class="radio ${st.theme==='earth'?'on':''}" data-theme="earth"><i></i>土黄</span>
           <span class="radio ${st.theme==='dark'?'on':''}" data-theme="dark"><i></i>深色</span>
         </div></div>
       <div class="st-row"><div class="sl"><div class="t">界面语言</div><div class="d">界面、菜单、设置、搜索和操作流水即时切换</div></div>
@@ -2756,7 +2747,7 @@ function runCommand(v){
   else if(cmd==='kanban')setMode('kanban');
   else if(cmd==='books'||cmd==='book')setMode('books');
   else if(cmd==='settings')openSettings();
-  else if(cmd==='theme'){S.settings.theme=S.settings.theme==='dark'?'light':'dark';recordActivity('切换主题',S.settings.theme,'settings');save();applyTheme();toast('主题已切换')}
+  else if(cmd==='theme')cycleTheme();
   else toast('未知命令：'+v);
 }
 
@@ -2772,6 +2763,13 @@ function showDropdown(anchor,items,after){
   dd.style.left=Math.max(8,r.left-pr.left)+'px';
   dd.style.top=(r.bottom-pr.top+4)+'px';
   dd.classList.add('open');
+  const dr=dd.getBoundingClientRect(),gap=8;
+  const maxLeft=Math.max(gap,pr.width-dr.width-gap);
+  const left=Math.min(Math.max(gap,r.left-pr.left),maxLeft);
+  let top=r.bottom-pr.top+4;
+  if(top+dr.height>pr.height-gap)top=Math.max(gap,r.top-pr.top-dr.height-4);
+  dd.style.left=left+'px';
+  dd.style.top=Math.min(top,Math.max(gap,pr.height-dr.height-gap))+'px';
   dd.querySelectorAll('.dd-item').forEach(el=>el.onclick=()=>{
     items[+el.dataset.i].pick();closeDropdown();after&&after();
   });
@@ -2829,11 +2827,7 @@ $('#segBooks').onclick=()=>setMode('books');
 $('#gearBtn').onclick=()=>mode==='settings'?setMode(firstEnabledFeature()):openSettings();
 $('#projectManageBtn').onclick=openProjectSettings;
 $('#themeToggle').onclick=()=>{
-  S.settings.theme=S.settings.theme==='dark'?'light':'dark';
-  recordActivity('切换主题',S.settings.theme,'settings');
-  save();applyTheme();
-  if(mode==='settings')renderSettings();
-  toast(S.settings.theme==='dark'?'已切换为深色主题':'已切换为浅色主题');
+  cycleTheme();
 };
 $('#settingsBack').onclick=()=>setMode(firstEnabledFeature());
 
@@ -2974,11 +2968,12 @@ if(S.ui.customSize){popup.style.width=S.ui.customSize.w;popup.style.height=S.ui.
 let nativeResizeTimer=0;
 window.addEventListener('resize',()=>{
   if(performance.now()<(window.__fastflowIgnoreResizeUntil||0))return;
+  const sizeGroup=mode==='kanban'?'kanban':'workspace';
   clearTimeout(nativeResizeTimer);
   nativeResizeTimer=setTimeout(()=>{
     S.ui.customSizes=S.ui.customSizes||{};
-    S.ui.customSizes[mode]={w:Math.round(innerWidth)+'px',h:Math.round(innerHeight)+'px'};
-    recordActivity('调整窗口尺寸',`${mode} · ${S.ui.customSizes[mode].w} × ${S.ui.customSizes[mode].h}`,'settings');save();
+    S.ui.customSizes[sizeGroup]={w:Math.round(innerWidth)+'px',h:Math.round(innerHeight)+'px'};
+    recordActivity('调整窗口尺寸',`${sizeGroup==='kanban'?'看板':'通用页面'} · ${S.ui.customSizes[sizeGroup].w} × ${S.ui.customSizes[sizeGroup].h}`,'settings');save();
     toast('尺寸已记住');
   },600);
 });
@@ -2986,17 +2981,32 @@ window.addEventListener('resize',()=>{
 /* ==================================================================
    主题 / 全局渲染
 ================================================================== */
+function nextTheme(theme){
+  const themes=['light','earth','dark'];
+  return themes[(themes.indexOf(theme)+1)%themes.length]||'light';
+}
+function cycleTheme(){
+  S.settings.theme=nextTheme(S.settings.theme);
+  recordActivity('切换主题',S.settings.theme,'settings');
+  save();applyTheme();
+  if(mode==='settings')renderSettings();
+  toast(`已切换为${({light:'暖白',earth:'土黄',dark:'深色'})[S.settings.theme]}主题`);
+}
+window.snapdoCycleTheme=cycleTheme;
 function applyTheme(){
   popup.dataset.theme=S.settings.theme;
   document.body.dataset.theme=S.settings.theme;
-  document.body.style.background=S.settings.theme==='dark'?'#141512':'#d9d2c6';
+  if(document.documentElement.dataset.fastflowHost==='desktop')document.body.style.removeProperty('background');
+  else document.body.style.background=({light:'#f2f0ec',earth:'#eee6d8',dark:'#141512'})[S.settings.theme]||'#f2f0ec';
   const toggle=$('#themeToggle');
   if(toggle){
-    const dark=S.settings.theme==='dark';
-    toggle.innerHTML=ic('i-theme','ic sm')+`<span>${dark?'深色':'浅色'}</span>`;
-    toggle.title=dark?'切换到浅色主题':'切换到深色主题';
+    const labels={light:'暖白',earth:'土黄',dark:'深色'};
+    const current=labels[S.settings.theme]||labels.light;
+    const next=labels[nextTheme(S.settings.theme)];
+    toggle.innerHTML=ic('i-theme','ic sm')+`<span>${current}</span>`;
+    toggle.title=`切换到${next}主题`;
     toggle.setAttribute('aria-label',toggle.title);
-    toggle.setAttribute('aria-pressed',String(dark));
+    toggle.setAttribute('aria-pressed',String(S.settings.theme==='dark'));
   }
 }
 function renderChrome(){
@@ -3301,6 +3311,7 @@ setTimeout(updateSegInd,160);
       if(m==='overview'){renderOverview();$('#pageOverview').classList.add('on')}
       if(m==='calendar'){renderCalendar();$('#pageCalendar').classList.add('on')}
       if(m==='activity'){renderActivity();$('#pageOverview').classList.add('on')}
+      window.dispatchEvent(new CustomEvent('fastflow-mode-change',{detail:m}));
       return;
     }
     popup.classList.remove('mode-overview','mode-calendar','mode-activity','mode-notes');originalSetMode(m);v5.selected.clear();updateBatch();
@@ -3420,10 +3431,8 @@ setTimeout(updateSegInd,160);
       </div>`;
     });
     const intro=shouldShowNotesIntro(),policy=notesIntroPolicy();
-    const focusCard='<section class="stitch-focus-card"><h3>Focus on what matters.</h3><p>Your workspace is a temple of thought. Keep it clean, keep it clear.</p></section>';
     page.innerHTML=`${intro?`<div class="notes-head page-hint" id="notesIntro"><div class="notes-head-copy"><div class="eyebrow">闪念 · 捕捉与流转</div><h2>闪念箱</h2><p>先接住想法，再决定它应该流向哪里。</p></div><div class="notes-head-actions"><button class="notes-capture" id="noteCaptureBtn">${ic('i-plus','ic sm')}记一条</button>${policy.mode==='dismissible'?`<button class="notes-intro-close" id="notesIntroClose" aria-label="关闭闪念箱介绍" title="下次不再显示">${ic('i-x','ic sm')}</button>`:''}</div></div>`:''}
       <div class="notes-list">${rows||`<div class="notes-empty"><span class="empty-icon">${ic('i-spark','ic')}</span><b>闪念箱已经整理干净</b>直接输入想法并按 Enter 接住它。</div>`}</div>`;
-    page.insertAdjacentHTML('beforeend',focusCard);
     page.querySelectorAll('[data-note]').forEach(row=>row.onclick=()=>openNoteDetail(+row.dataset.note));
     $('#noteCaptureBtn')?.addEventListener('click',()=>{qpInput.placeholder='写下此刻的想法…  Enter 保存为闪念';qpInput.focus()});
     $('#notesIntroClose')?.addEventListener('click',dismissNotesIntro);
@@ -3529,7 +3538,9 @@ setTimeout(updateSegInd,160);
       mode='notes';popup.classList.remove('mode-todo','mode-kanban','mode-books','mode-settings','mode-overview','mode-calendar','mode-activity','mode-notes');popup.classList.add('mode-notes');
       ['pageTodo','pageKanban','pageBooks','pageSettings','pageOverview','pageCalendar','pageNotes'].forEach(id=>$('#'+id)?.classList.remove('on'));
       $('#segNotes').classList.add('on');$('#segTodo').classList.remove('on');$('#segKanban').classList.remove('on');$('#segBooks').classList.remove('on');
-      $('#pageNotes').classList.add('on');renderNotes();requestAnimationFrame(updateSegInd);return;
+      $('#pageNotes').classList.add('on');renderNotes();
+      window.dispatchEvent(new CustomEvent('fastflow-mode-change',{detail:'notes'}));
+      requestAnimationFrame(updateSegInd);return;
     }
     popup.classList.remove('mode-notes');baseSetModeV6(m);
   };

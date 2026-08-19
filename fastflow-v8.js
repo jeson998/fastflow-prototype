@@ -229,9 +229,11 @@
   function syncTopUtilities(){
     const themeButton=$('#ffThemeButton'),languageButton=$('#ffLangButton'),menu=$('#ffLanguageMenu');
     if(!themeButton||!languageButton||!menu)return;
-    const dark=S.settings.theme==='dark',language=currentLanguage();
-    const themeLabel=dark?tt('切换到浅色模式','Switch to light mode'):tt('切换到深色模式','Switch to dark mode');
-    themeButton.dataset.themeCurrent=dark?'dark':'light';themeButton.title=themeLabel;themeButton.setAttribute('aria-label',themeLabel);
+    const theme=S.settings.theme||'light',language=currentLanguage();
+    const next=theme==='light'?'earth':theme==='earth'?'dark':'light';
+    const nextLabel=({light:tt('暖白','Warm white'),earth:tt('土黄','Earth'),dark:tt('深色','Dark')})[next];
+    const themeLabel=`${tt('切换到','Switch to')} ${nextLabel}`;
+    themeButton.dataset.themeCurrent=theme;themeButton.title=themeLabel;themeButton.setAttribute('aria-label',themeLabel);
     themeButton.innerHTML=`<span class="theme-glyph">${ic('i-moon','ic theme-moon')}${ic('i-sun','ic theme-sun')}</span>`;
     languageButton.innerHTML=`${languageFlag(language)}<span class="lang-code">${esc(language.code)}</span>${ic('i-chevron-down','ic lang-chevron')}`;
     languageButton.title=tt('选择界面语言','Choose interface language');languageButton.setAttribute('aria-label',`${tt('选择界面语言','Choose interface language')} · ${language.name}`);
@@ -250,9 +252,12 @@
     const languageMenu=document.createElement('div');languageMenu.className='language-menu';languageMenu.id='ffLanguageMenu';languageMenu.setAttribute('role','listbox');languageMenu.setAttribute('aria-hidden','true');$('#popup').appendChild(languageMenu);
     syncTopUtilities();
     $('#ffThemeButton').onclick=()=>{
-      S.settings.theme=S.settings.theme==='dark'?'light':'dark';
-      recordActivity('切换主题',S.settings.theme,'settings');save();applyTheme();syncTopUtilities();
-      toast(S.settings.theme==='dark'?tt('已切换深色','Dark theme'):tt('已切换浅色','Light theme'));
+      if(window.snapdoCycleTheme)window.snapdoCycleTheme();
+      else{
+        S.settings.theme=S.settings.theme==='dark'?'light':'dark';
+        recordActivity('切换主题',S.settings.theme,'settings');save();applyTheme();
+      }
+      syncTopUtilities();
     };
     $('#ffLangButton').onclick=e=>{
       e.stopPropagation();openLanguageMenu(e.currentTarget);
@@ -304,6 +309,7 @@
   const baseSetModeFF=setMode;
   setMode=function(m){
     const previous=mode;
+    popup.classList.remove('mode-timeline','mode-reports','mode-notifications');
     const result=baseSetModeFF(m);
     if(previous==='kanban'&&m!=='kanban')restorePreKanbanSize();
     $$('.ff-page').forEach(p=>p.classList.remove('on'));
@@ -334,6 +340,11 @@
   function fitKanbanLayout(){
     if(mode!=='kanban')return;
     const count=Math.max(1,columnsFor().length),edge=window.innerWidth<=820?12:24;
+    if(document.documentElement.dataset.fastflowHost==='desktop'){
+      popup.classList.add('ff-board-fit');
+      $('#board')?.style.setProperty('--ff-col-count',String(count));
+      return;
+    }
     if(!popup.dataset.ffPreKanbanWidth){
       popup.dataset.ffPreKanbanWidth=popup.style.width||'__auto__';
       popup.dataset.ffPreKanbanHeight=popup.style.height||'__auto__';
@@ -348,6 +359,10 @@
     popup.style.height=Math.max(360,targetHeight)+'px';
   }
   function restorePreKanbanSize(){
+    if(document.documentElement.dataset.fastflowHost==='desktop'){
+      popup.classList.remove('ff-board-fit');
+      return;
+    }
     const w=popup.dataset.ffPreKanbanWidth,h=popup.dataset.ffPreKanbanHeight;
     if(w)popup.style.width=w==='__auto__'?'':w;
     if(h)popup.style.height=h==='__auto__'?'':h;
@@ -1026,7 +1041,7 @@
     page.innerHTML=`<div class="ff-toolbar"><div class="copy"><h2>${tt('项目时间线','Project timeline')}</h2><p>${esc((proj(S.ui.boardProj)||{}).name||tt('全部项目','All projects'))} · ${tt('拖动条形可调整日期','Drag bars to adjust dates')}</p></div>
       <button class="ff-btn" id="timelineToday">${ic('i-cal','ic sm')}${tt('回到今天','Today')}</button></div>
       <div class="ff-scroll"><div class="gantt"><div class="gantt-head"><div>${tt('任务','Task')}</div><div>${tt('负责人','Assignee')}</div><div class="gantt-days">${days.map(d=>`<span>${d.slice(5)}</span>`).join('')}</div></div>
-      ${tasks.map(t=>{const s=Math.max(0,days.indexOf(t.start||t.due)),e=Math.max(s,days.indexOf(t.due)),left=s/14*100,width=Math.max(1,(e-s+1))/14*100,m=member(t.assignee);return `<div class="gantt-row"><div class="gantt-name"><span class="dot" style="background:${(taskProject(t)||{}).color||'#777'}"></span><b>${esc(t.title)}</b></div><div>${esc(m?m.name:'—')}</div><div class="gantt-track"><div class="gantt-bar ${t.done?'done':isOverdue(t.due)?'over':''}" draggable="true" data-gantt="${t.id}" style="left:${left}%;width:${width}%" title="${t.start||t.due} → ${t.due}"></div></div></div>`}).join('')||`<div class="ff-empty">${tt('当前项目没有带日期的任务','No dated tasks')}</div>`}</div></div>`;
+      ${tasks.map(t=>{const s=Math.max(0,days.indexOf(t.start||t.due)),e=Math.max(s,days.indexOf(t.due)),left=s/14*100,width=Math.max(1,(e-s+1))/14*100,m=member(t.assignee);return `<div class="gantt-row"><div class="gantt-name"><span class="dot" style="background:${(taskProject(t)||{}).color||'var(--ff-text-muted,#777)'}"></span><b>${esc(t.title)}</b></div><div>${esc(m?m.name:'—')}</div><div class="gantt-track"><div class="gantt-bar ${t.done?'done':isOverdue(t.due)?'over':''}" draggable="true" data-gantt="${t.id}" style="left:${left}%;width:${width}%" title="${t.start||t.due} → ${t.due}"></div></div></div>`}).join('')||`<div class="ff-empty">${tt('当前项目没有带日期的任务','No dated tasks')}</div>`}</div></div>`;
     $$('[data-gantt]').forEach(bar=>{bar.ondragstart=e=>e.dataTransfer.setData('text/task',bar.dataset.gantt)});
     $$('.gantt-track').forEach(track=>{track.ondragover=e=>e.preventDefault();track.ondrop=e=>{e.preventDefault();const id=+e.dataTransfer.getData('text/task'),t=S.tasks.find(x=>x.id===id);if(!t)return;const r=track.getBoundingClientRect(),idx=Math.max(0,Math.min(13,Math.floor((e.clientX-r.left)/r.width*14))),duration=Math.max(0,Math.round((new Date(t.due)-new Date(t.start||t.due))/864e5));const before={start:t.start,due:t.due};t.start=days[idx];t.due=dayOffset(t.start,duration);save();renderTimeline();setUndo(tt('时间线已调整','Timeline updated'),()=>Object.assign(t,before))}});
     $('#timelineToday').onclick=()=>renderTimeline();
