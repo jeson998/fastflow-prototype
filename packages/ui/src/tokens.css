@@ -1,0 +1,21 @@
+@import url("https://api.fontshare.com/v2/css?f[]=satoshi@400,500,600,700&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Geist+Mono:wght@500&family=Noto+Sans+SC:wght@400;500;600&display=swap");
+
+:root {
+  --ff-canvas: #f2efe7;
+  --ff-surface: #fbfaf6;
+  --ff-ink: #191a16;
+  --ff-ink-secondary: #55564f;
+  --ff-ink-muted: #898a82;
+  --ff-rule: #d8d4c9;
+  --ff-rule-soft: #e7e3da;
+  --ff-accent: #c65338;
+  --ff-accent-soft: #f3ded6;
+  --ff-danger: #c65338;
+  --ff-radius-sm: 8px;
+  --ff-radius-md: 10px;
+  --ff-radius-lg: 14px;
+  --ff-font-sans: Satoshi, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --ff-font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, monospace;
+  --ff-ease: cubic-bezier(0.22, 0.8, 0.28, 1);
+}

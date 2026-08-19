@@ -181,3 +181,12 @@ Secondary views—overview, calendar, activity, archived items, filters, bulk ac
 - No overlapping text and graphics.
 - No motion that changes layout dimensions or blocks interaction.
 
+## 10. Visual Ownership
+
+There is one product visual source of truth: this file plus `@fastflow/ui`.
+
+- `packages/ui` holds the shared tokens. New screens, components, and accent decisions go into `apps/web` and consume those tokens.
+- `apps/desktop/stitch-taskflow.css` is a frozen Tauri host overlay for the current prototype. Do not add product views, a second accent system, or a competing type ramp there.
+- Prototype HTML/JS may receive behavior fixes only. Do not introduce a third visual language in `snapdo-prototype-v4.html` or `fastflow-v8.css`.
+- Desktop teal/green host colors and Web Inter/black leftovers are migration residue. They must not be copied forward.
+
