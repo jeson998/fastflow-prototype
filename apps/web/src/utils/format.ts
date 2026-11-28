@@ -1,0 +1,70 @@
+import type { BillDirection } from "@fastflow/domain";
+
+export const DEMO_TODAY = "2026-11-28";
+export const DEMO_MONTH = "2026-11";
+
+const moneyFormatter = new Intl.NumberFormat("zh-CN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+export function formatMoney(amount: number): string {
+  const safe = Number.isFinite(amount) ? Math.abs(amount) : 0;
+  return `¥${moneyFormatter.format(safe)}`;
+}
+
+export function formatSignedMoney(amount: number, direction: BillDirection): string {
+  const sign = direction === "in" ? "+" : "\u2212";
+  return `${sign}${formatMoney(amount)}`;
+}
+
+export function formatNetMoney(net: number): string {
+  if (net < 0) return `\u2212${formatMoney(Math.abs(net))}`;
+  return formatMoney(net);
+}
+
+export function formatMonthLabel(monthKey: string): string {
+  const [year, month] = monthKey.split("-");
+  if (!year || !month) return monthKey;
+  return `${year}年${Number(month)}月`;
+}
+
+export function shiftMonth(monthKey: string, delta: number): string {
+  const [yearStr, monthStr] = monthKey.split("-");
+  const date = new Date(Number(yearStr || 2026), Number(monthStr || 11) - 1 + delta, 1);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+
+export function formatDueBadge(dueDate: string | null): { text: string; overdue: boolean; isToday: boolean } | null {
+  if (!dueDate) return null;
+  if (dueDate === DEMO_TODAY) return { text: "今天", overdue: false, isToday: true };
+  if (dueDate < DEMO_TODAY) {
+    return { text: `${dueDate.slice(5)} 逾期`, overdue: true, isToday: false };
+  }
+  const tomorrow = "2026-11-29";
+  if (dueDate === tomorrow) return { text: "明天", overdue: false, isToday: false };
+  return { text: dueDate.slice(5), overdue: false, isToday: false };
+}
+
+export function formatDateGroupLabel(dateStr: string): string {
+  if (dateStr === DEMO_TODAY) return `${dateStr.slice(5)} · 今天`;
+  if (dateStr === "2026-11-27") return `${dateStr.slice(5)} · 昨天`;
+  return dateStr;
+}
+
+export function resolveDueTextToDate(dueText: string | null): string | null {
+  if (!dueText) return null;
+  if (dueText.includes("今天")) return DEMO_TODAY;
+  if (dueText.includes("明天")) return "2026-11-29";
+  if (dueText.includes("后天")) return "2026-11-30";
+  if (dueText.includes("周五") || dueText.includes("下周")) return "2026-12-04";
+  const md = dueText.match(/^(\d{1,2})[-/](\d{1,2})$/);
+  if (md) {
+    return `2026-${String(md[1]).padStart(2, "0")}-${String(md[2]).padStart(2, "0")}`;
+  }
+  const ymd = dueText.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (ymd) {
+    return `${ymd[1]}-${String(ymd[2]).padStart(2, "0")}-${String(ymd[3]).padStart(2, "0")}`;
+  }
+  return DEMO_TODAY;
+}

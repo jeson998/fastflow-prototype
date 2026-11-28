@@ -1,6 +1,6 @@
+import { parseCapture, type CaptureResult } from "@fastflow/ai";
 import { createBill, createNote, createTask } from "@fastflow/application";
-import { parseCapture } from "@fastflow/ai";
-import type { Bill, Note, Task } from "@fastflow/domain";
+import type { Bill, Note, Task, TaskColumn } from "@fastflow/domain";
 import {
   IndexedDbBillRepository,
   IndexedDbNoteRepository,
@@ -13,10 +13,34 @@ import {
   importWorkspace,
   initializeIndexedDbStorage,
 } from "@fastflow/storage";
-import { FastFlowApiClient, syncWorkspace } from "@fastflow/sync";
-import type { AuthSession, SyncEntityType } from "@fastflow/sync";
+import { FastFlowApiClient, syncWorkspace, type AuthSession, type SyncEntityType } from "@fastflow/sync";
+import type { ThemeMode } from "@fastflow/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { CommandPalette } from "./components/CommandPalette";
+import { ContextInspector } from "./components/ContextInspector";
+import { Dock } from "./components/Dock";
+import { KanbanView } from "./components/KanbanView";
+import { KeycapBar } from "./components/KeycapBar";
+import { LedgerView } from "./components/LedgerView";
+import { NotesView } from "./components/NotesView";
+import { SyncPopover } from "./components/SyncPopover";
+import { TopCaptureBar, type CaptureOverride } from "./components/TopCaptureBar";
+import { TasksView } from "./components/TasksView";
+import { createDemoWorkspaceSeed, DEFAULT_MEMBERS, DEFAULT_PROJECTS } from "./data/seed";
+import type {
+  BillExtra,
+  HostMode,
+  InspectorSelection,
+  LedgerScope,
+  LedgerTypeFilter,
+  ReimbursementStatus,
+  TaskExtra,
+  TaskFilterTab,
+  WorkspaceMetaStore,
+  WorkspaceView,
+} from "./types/workspace";
+import { DEMO_MONTH, DEMO_TODAY, resolveDueTextToDate } from "./utils/format";
 
 const taskRepository = new IndexedDbTaskRepository();
 const noteRepository = new IndexedDbNoteRepository();
@@ -27,45 +51,217 @@ const cursorStore = new IndexedDbSyncCursorStore();
 const remoteChangeApplier = new IndexedDbRemoteChangeApplier();
 const apiUrl = import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8787";
 
-type CaptureMode = "task" | "note" | "bill";
-type View = "overview" | "tasks" | "board" | "notes" | "ledger" | "settings";
+const META_STORAGE_KEY = "fastflow.workspace.meta.v1";
+const THEME_STORAGE_KEY = "fastflow.theme.v1";
+const HOST_STORAGE_KEY = "fastflow.host.v1";
 
 function createId(): string {
   return crypto.randomUUID();
 }
 
+function readInitialTheme(): ThemeMode {
+  const param = new URLSearchParams(window.location.search).get("theme");
+  if (param === "dark" || param === "light") return param;
+  const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+  if (saved === "dark" || saved === "light") return saved;
+  return "light";
+}
+
+function readInitialHost(): HostMode {
+  const param = new URLSearchParams(window.location.search).get("host");
+  if (param === "web") return "web";
+  if (param === "panel" || param === "desktop-panel") return "desktop-panel";
+  const saved = window.localStorage.getItem(HOST_STORAGE_KEY);
+  if (saved === "web" || saved === "desktop-panel") return saved;
+  return "desktop-panel";
+}
+
+function loadMetaStore(): WorkspaceMetaStore {
+  try {
+    const raw = window.localStorage.getItem(META_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<WorkspaceMetaStore>;
+      if (parsed && parsed.version === 1) {
+        return {
+          version: 1,
+          seeded: Boolean(parsed.seeded),
+          members: parsed.members?.length ? parsed.members : DEFAULT_MEMBERS,
+          projects: parsed.projects?.length ? parsed.projects : DEFAULT_PROJECTS,
+          taskExtras: parsed.taskExtras ?? {},
+          billExtras: parsed.billExtras ?? {},
+        };
+      }
+    }
+  } catch {
+    /* Fall back to default metadata store */
+  }
+  return {
+    version: 1,
+    seeded: false,
+    members: DEFAULT_MEMBERS,
+    projects: DEFAULT_PROJECTS,
+    taskExtras: {},
+    billExtras: {},
+  };
+}
+
+function saveMetaStore(meta: WorkspaceMetaStore): void {
+  try {
+    window.localStorage.setItem(META_STORAGE_KEY, JSON.stringify(meta));
+  } catch {
+    /* Storage quota ignore */
+  }
+}
+
 export function App() {
-  const [mode, setMode] = useState<CaptureMode>("task");
-  const [view, setView] = useState<View>("overview");
-  const [title, setTitle] = useState("");
-  const [amount, setAmount] = useState("");
-  const [captureConfirmed, setCaptureConfirmed] = useState(false);
+  const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [hostMode, setHostMode] = useState<HostMode>(readInitialHost);
+  const [panelOpen, setPanelOpen] = useState(true);
+  const [sidebarExpanded, setSidebarExpanded] = useState(false);
+
+  const [view, setView] = useState<WorkspaceView>("tasks");
+  const [taskFilterTab, setTaskFilterTab] = useState<TaskFilterTab>("today");
+  const [onlyMine, setOnlyMine] = useState(false);
+  const [selectedProjectFilter, setSelectedProjectFilter] = useState<string | null>(null);
+
+  const [ledgerScope, setLedgerScope] = useState<LedgerScope>("team");
+  const [ledgerProjectId, setLedgerProjectId] = useState<string>("p-core");
+  const [ledgerMonth, setLedgerMonth] = useState<string>(DEMO_MONTH);
+  const [ledgerTypeFilter, setLedgerTypeFilter] = useState<LedgerTypeFilter>("all");
+
   const [tasks, setTasks] = useState<Task[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [bills, setBills] = useState<Bill[]>([]);
-  const [error, setError] = useState("");
+  const [meta, setMeta] = useState<WorkspaceMetaStore>(loadMetaStore);
+
+  const [selection, setSelection] = useState<InspectorSelection>(null);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
+
+  const [captureText, setCaptureText] = useState("");
+  const [captureOverride, setCaptureOverride] = useState<CaptureOverride>("auto");
+  const [captureError, setCaptureError] = useState("");
+  const [captureToast, setCaptureToast] = useState("");
+
   const [session, setSession] = useState<AuthSession | null>(null);
-  const [syncStatus, setSyncStatus] = useState("离线本地模式");
+  const [syncStatus, setSyncStatus] = useState("本地工作区已就绪");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
+
+  const captureInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  function showToast(message: string) {
+    setCaptureToast(message);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setCaptureToast(""), 2800);
+  }
+
+  function updateMeta(updater: (prev: WorkspaceMetaStore) => WorkspaceMetaStore) {
+    setMeta((prev) => {
+      const next = updater(prev);
+      saveMetaStore(next);
+      return next;
+    });
+  }
+
+  async function seedWorkspace() {
+    const demo = createDemoWorkspaceSeed();
+    await Promise.all([
+      taskRepository.replaceAll(demo.tasks),
+      noteRepository.replaceAll(demo.notes),
+      billRepository.replaceAll(demo.bills),
+    ]);
+    saveMetaStore(demo.meta);
+    setTasks(demo.tasks);
+    setNotes(demo.notes);
+    setBills(demo.bills);
+    setMeta(demo.meta);
+    setSelection(null);
+  }
 
   async function loadWorkspace() {
     await initializeIndexedDbStorage();
-    const [loadedTasks, loadedNotes, loadedBills] = await Promise.all([
+    const [loadedTasks, loadedNotes, loadedBills, storedSession] = await Promise.all([
       taskRepository.list(),
       noteRepository.list(),
       billRepository.list(),
+      sessionStore.get(),
     ]);
-    setTasks(loadedTasks);
-    setNotes(loadedNotes);
-    setBills(loadedBills);
-    const storedSession = await sessionStore.get();
+    const currentMeta = loadMetaStore();
+    if (loadedTasks.length === 0 && loadedNotes.length === 0 && loadedBills.length === 0 && !currentMeta.seeded) {
+      await seedWorkspace();
+    } else {
+      setTasks(loadedTasks);
+      setNotes(loadedNotes);
+      setBills(loadedBills);
+      setMeta(currentMeta);
+    }
     setSession(storedSession);
-    setSyncStatus(storedSession ? "已登录，等待同步" : "离线本地模式");
+    setSyncStatus(storedSession ? `已登录 ${storedSession.user.displayName}` : "本地工作区 · 自动保存");
   }
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+  }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.dataset.host = hostMode;
+    window.localStorage.setItem(HOST_STORAGE_KEY, hostMode);
+    if (hostMode === "web") setPanelOpen(true);
+  }, [hostMode]);
+
+  useEffect(() => {
+    void loadWorkspace().catch(() => setCaptureError("本地存储初始化失败，请检查浏览器权限"));
+  }, []);
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      const inEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable === true;
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPanelOpen(true);
+        setCommandOpen((open) => !open);
+        return;
+      }
+
+      if (event.key === "Escape") {
+        if (commandOpen) {
+          setCommandOpen(false);
+        } else if (syncOpen) {
+          setSyncOpen(false);
+        } else if (selection) {
+          setSelection(null);
+        } else if (captureText) {
+          setCaptureText("");
+          setCaptureOverride("auto");
+          setCaptureError("");
+        } else if (hostMode === "desktop-panel" && panelOpen) {
+          setPanelOpen(false);
+        }
+        return;
+      }
+
+      if (!inEditable && !event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        setPanelOpen(true);
+        requestAnimationFrame(() => captureInputRef.current?.focus());
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [captureText, commandOpen, hostMode, panelOpen, selection, syncOpen]);
 
   async function synchronize(activeSession = session) {
     if (!activeSession) return;
@@ -80,10 +276,10 @@ export function App() {
         remoteChangeApplier,
       );
       await loadWorkspace();
-      setSyncStatus(`已同步：上传 ${result.sent}，下载 ${result.received}`);
+      setSyncStatus(`已同步 · 上传 ${result.sent} / 下载 ${result.received}`);
     } catch (reason) {
-      setSyncStatus("同步待重试（本地数据已保存）");
-      setError(reason instanceof Error ? reason.message : "同步失败");
+      setSyncStatus("同步待重试（本地已保存）");
+      setAuthError(reason instanceof Error ? reason.message : "同步失败");
     }
   }
 
@@ -102,41 +298,241 @@ export function App() {
     });
   }
 
-  async function toggleTask(task: Task) {
-    const now = new Date().toISOString();
-    const updated: Task = {
-      ...task,
-      completed: !task.completed,
-      column: !task.completed ? "done" : null,
-      updatedAt: now,
-      version: task.version + 1,
-      deviceId: session?.deviceId ?? task.deviceId,
-    };
-    await taskRepository.save(updated);
-    setTasks((current) => current.map((item) => (item.id === updated.id ? updated : item)));
-    await enqueueChange("task", updated);
-    void synchronize();
+  function resolveProjectId(query: string | null): string | null {
+    if (!query) return null;
+    const lower = query.toLowerCase();
+    const matched = meta.projects.find(
+      (project) => project.name.toLowerCase().includes(lower) || lower.includes(project.name.toLowerCase()),
+    );
+    return matched?.id ?? null;
   }
 
-  async function moveTask(task: Task, column: Task["column"]) {
+  function resolveMemberId(query: string | null): string {
+    if (!query) return "me";
+    const lower = query.toLowerCase();
+    const matched = meta.members.find((member) => member.name.toLowerCase().includes(lower) || member.short === query);
+    return matched?.id ?? "me";
+  }
+
+  const parsedCapture = useMemo(() => parseCapture(captureText), [captureText]);
+
+  async function handleCaptureSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setCaptureError("");
+    const trimmed = captureText.trim();
+    if (!trimmed) return;
+    const parsed = parsedCapture;
+    if (!parsed) return;
+
+    if (parsed.kind === "command") {
+      const cmd = parsed.command ?? "";
+      if (cmd === "kanban" || cmd === "board") setView("board");
+      else if (cmd === "ledger" || cmd === "bill") setView("ledger");
+      else if (cmd === "notes" || cmd === "note") setView("notes");
+      else if (cmd === "tasks" || cmd === "today") setView("tasks");
+      else if (cmd === "dark") setTheme("dark");
+      else if (cmd === "light") setTheme("light");
+      else setCommandOpen(true);
+      setCaptureText("");
+      setCaptureOverride("auto");
+      return;
+    }
+
+    const common = {
+      idGenerator: { next: createId },
+      clock: { now: () => new Date() },
+      deviceId: session?.deviceId ?? null,
+    };
+
+    const createOne = async (item: CaptureResult, forcedKind?: "task" | "note" | "bill") => {
+      const targetKind = forcedKind ?? (item.kind === "bill" || item.kind === "note" ? item.kind : "task");
+      const projectId = resolveProjectId(item.projectQuery);
+      const memberId = resolveMemberId(item.assigneeQuery);
+
+      if (targetKind === "task") {
+        const dueDate = resolveDueTextToDate(item.dueText);
+        const task = await createTask(
+          {
+            title: item.title || trimmed,
+            projectId,
+            assigneeId: memberId,
+            priority: item.priority,
+            dueDate,
+            column: "week",
+          },
+          { taskRepository, ...common },
+        );
+        setTasks((prev) => [task, ...prev]);
+        updateMeta((prev) => ({
+          ...prev,
+          taskExtras: {
+            ...prev.taskExtras,
+            [task.id]: { subtasks: [], blockedByIds: [], startDate: DEMO_TODAY, sourceNoteId: null, summary: "" },
+          },
+        }));
+        await enqueueChange("task", task);
+        showToast(`已创建待办「${task.title.slice(0, 14)}」`);
+      } else if (targetKind === "note") {
+        const note = await createNote(
+          { content: item.title || trimmed, tags: item.tags },
+          { noteRepository, ...common },
+        );
+        setNotes((prev) => [note, ...prev]);
+        await enqueueChange("note", note);
+        showToast("已记录至闪念箱");
+      } else {
+        const amountValue = item.amount ?? 0;
+        if (amountValue <= 0) {
+          throw new Error("转为账单需要包含有效金额，例如 48.5 或 1200元");
+        }
+        const bill = await createBill(
+          {
+            title: item.title || trimmed,
+            amount: amountValue,
+            direction: item.direction ?? "out",
+            category: item.category ?? undefined,
+            projectId,
+            ownerId: memberId,
+            date: DEMO_TODAY,
+          },
+          { billRepository, ...common },
+        );
+        setBills((prev) => [bill, ...prev]);
+        const scope: LedgerScope = projectId ? "project" : item.reimbursable ? "team" : ledgerScope;
+        updateMeta((prev) => ({
+          ...prev,
+          billExtras: {
+            ...prev.billExtras,
+            [bill.id]: {
+              scope,
+              reimbursementStatus: item.reimbursable ? "approving" : "none",
+              receiptNote: item.reimbursable ? "快速捕获标记为待报销" : "",
+              payerId: memberId,
+            },
+          },
+        }));
+        await enqueueChange("bill", bill);
+        showToast(`已记账 ${bill.title}`);
+      }
+    };
+
+    try {
+      if (parsed.kind === "mixed" && captureOverride === "auto") {
+        for (const component of parsed.components) {
+          await createOne(component);
+        }
+      } else {
+        const forced = captureOverride === "auto" ? undefined : captureOverride;
+        await createOne(parsed, forced);
+      }
+      setCaptureText("");
+      setCaptureOverride("auto");
+      void synchronize();
+    } catch (reason) {
+      setCaptureError(reason instanceof Error ? reason.message : "创建失败");
+    }
+  }
+
+  async function toggleTask(task: Task) {
+    const completed = !task.completed;
     const updated: Task = {
       ...task,
-      column,
-      completed: column === "done",
+      completed,
+      column: completed ? "done" : "week",
       updatedAt: new Date().toISOString(),
       version: task.version + 1,
       deviceId: session?.deviceId ?? task.deviceId,
     };
     await taskRepository.save(updated);
-    setTasks((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+    setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     await enqueueChange("task", updated);
-    void synchronize();
+  }
+
+  async function updateTask(task: Task, extraPatch?: Partial<TaskExtra>) {
+    const updated: Task = {
+      ...task,
+      updatedAt: new Date().toISOString(),
+      version: task.version + 1,
+      deviceId: session?.deviceId ?? task.deviceId,
+    };
+    await taskRepository.save(updated);
+    setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    if (extraPatch) {
+      updateMeta((prev) => {
+        const current = prev.taskExtras[task.id] ?? {
+          subtasks: [],
+          blockedByIds: [],
+          startDate: null,
+          sourceNoteId: null,
+          summary: "",
+        };
+        return {
+          ...prev,
+          taskExtras: { ...prev.taskExtras, [task.id]: { ...current, ...extraPatch } },
+        };
+      });
+    }
+    await enqueueChange("task", updated);
+  }
+
+  async function moveTask(taskId: string, column: Exclude<TaskColumn, null>, beforeTaskId?: string | null) {
+    const target = tasks.find((item) => item.id === taskId);
+    if (!target) return;
+    const updated: Task = {
+      ...target,
+      column,
+      completed: column === "done",
+      updatedAt: new Date().toISOString(),
+      version: target.version + 1,
+      deviceId: session?.deviceId ?? target.deviceId,
+    };
+    await taskRepository.save(updated);
+    setTasks((prev) => {
+      const rest = prev.filter((item) => item.id !== taskId);
+      if (beforeTaskId) {
+        const idx = rest.findIndex((item) => item.id === beforeTaskId);
+        if (idx >= 0) {
+          rest.splice(idx, 0, updated);
+          return rest;
+        }
+      }
+      return [updated, ...rest];
+    });
+    await enqueueChange("task", updated);
+  }
+
+  async function quickCreateColumnTask(title: string, column: Exclude<TaskColumn, null>) {
+    const task = await createTask(
+      {
+        title,
+        assigneeId: "me",
+        projectId: selectedProjectFilter,
+        column,
+        dueDate: column === "week" ? DEMO_TODAY : null,
+      },
+      {
+        taskRepository,
+        idGenerator: { next: createId },
+        clock: { now: () => new Date() },
+        deviceId: session?.deviceId ?? null,
+      },
+    );
+    setTasks((prev) => [task, ...prev]);
+    updateMeta((prev) => ({
+      ...prev,
+      taskExtras: {
+        ...prev.taskExtras,
+        [task.id]: { subtasks: [], blockedByIds: [], startDate: DEMO_TODAY, sourceNoteId: null, summary: "" },
+      },
+    }));
+    await enqueueChange("task", task);
   }
 
   async function deleteTask(task: Task) {
     await taskRepository.remove(task.id);
-    setTasks((current) => current.filter((item) => item.id !== task.id));
-    if (session)
+    setTasks((prev) => prev.filter((item) => item.id !== task.id));
+    if (selection?.type === "task" && selection.id === task.id) setSelection(null);
+    if (session) {
       await outboxRepository.enqueue({
         id: createId(),
         workspaceId: session.workspaceId,
@@ -148,7 +544,63 @@ export function App() {
         payload: null,
         occurredAt: new Date().toISOString(),
       });
-    void synchronize();
+    }
+  }
+
+  async function updateBill(bill: Bill, extraPatch?: Partial<BillExtra>) {
+    const updated: Bill = {
+      ...bill,
+      version: bill.version + 1,
+      deviceId: session?.deviceId ?? bill.deviceId,
+    };
+    await billRepository.save(updated);
+    setBills((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    if (extraPatch) {
+      updateMeta((prev) => {
+        const current = prev.billExtras[bill.id] ?? {
+          scope: bill.projectId ? "project" : "team",
+          reimbursementStatus: "none",
+          receiptNote: "",
+          payerId: bill.ownerId,
+        };
+        return {
+          ...prev,
+          billExtras: { ...prev.billExtras, [bill.id]: { ...current, ...extraPatch } },
+        };
+      });
+    }
+    await enqueueChange("bill", updated);
+  }
+
+  function advanceReimbursement(billId: string, nextStatus: ReimbursementStatus) {
+    const bill = bills.find((item) => item.id === billId);
+    if (!bill) return;
+    void updateBill(bill, { reimbursementStatus: nextStatus });
+    showToast(`报销状态已推进`);
+  }
+
+  async function deleteBill(bill: Bill) {
+    await billRepository.remove(bill.id);
+    setBills((prev) => prev.filter((item) => item.id !== bill.id));
+    if (selection?.type === "bill" && selection.id === bill.id) setSelection(null);
+  }
+
+  async function updateNote(note: Note) {
+    const updated: Note = {
+      ...note,
+      updatedAt: new Date().toISOString(),
+      version: note.version + 1,
+      deviceId: session?.deviceId ?? note.deviceId,
+    };
+    await noteRepository.save(updated);
+    setNotes((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    await enqueueChange("note", updated);
+  }
+
+  async function deleteNote(note: Note) {
+    await noteRepository.remove(note.id);
+    setNotes((prev) => prev.filter((item) => item.id !== note.id));
+    if (selection?.type === "note" && selection.id === note.id) setSelection(null);
   }
 
   async function convertNoteToTask(note: Note) {
@@ -157,89 +609,101 @@ export function App() {
       clock: { now: () => new Date() },
       deviceId: session?.deviceId ?? null,
     };
-    const task = await createTask({ title: note.content, assigneeId: "me" }, { taskRepository, ...common });
+    const projectId = resolveProjectId(note.tags[0] ?? null);
+    const task = await createTask(
+      {
+        title: note.content.slice(0, 48),
+        projectId,
+        assigneeId: "me",
+        column: "week",
+        dueDate: DEMO_TODAY,
+      },
+      { taskRepository, ...common },
+    );
     const updatedNote: Note = {
       ...note,
       status: "converted",
+      links: [...note.links, { type: "task", id: task.id }],
       convertedTo: [...note.convertedTo, { type: "task", id: task.id }],
       updatedAt: new Date().toISOString(),
       version: note.version + 1,
       deviceId: session?.deviceId ?? note.deviceId,
     };
     await noteRepository.save(updatedNote);
-    setTasks((current) => [task, ...current]);
-    setNotes((current) => current.map((item) => (item.id === note.id ? updatedNote : item)));
+    setTasks((prev) => [task, ...prev]);
+    setNotes((prev) => prev.map((item) => (item.id === note.id ? updatedNote : item)));
+    updateMeta((prev) => ({
+      ...prev,
+      taskExtras: {
+        ...prev.taskExtras,
+        [task.id]: {
+          subtasks: [],
+          blockedByIds: [],
+          startDate: DEMO_TODAY,
+          sourceNoteId: note.id,
+          summary: note.content,
+        },
+      },
+    }));
     await enqueueChange("task", task);
     await enqueueChange("note", updatedNote);
-    void synchronize();
+    showToast("闪念已流转为待办并保留溯源");
   }
 
-  useEffect(() => {
-    void loadWorkspace().catch(() => setError("本地数据库初始化失败，请检查浏览器存储权限。"));
-  }, []);
-
-  const activeTasks = useMemo(() => tasks.filter((task) => !task.completed), [tasks]);
-  const intentPreview = useMemo(() => parseCapture(title), [title]);
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setError("");
-    try {
-      const parsed = intentPreview;
-      if (!parsed) return;
-      if (parsed.needsConfirmation && !captureConfirmed) {
-        setError("捕获结果存在歧义，请先确认识别类型。");
-        return;
-      }
-      const common = {
+  async function convertNoteToBill(note: Note) {
+    const parsed = parseCapture(note.content);
+    const amount = parsed?.amount ?? 100;
+    const projectId = resolveProjectId(note.tags[0] ?? null);
+    const bill = await createBill(
+      {
+        title: (parsed?.title || note.content).slice(0, 40),
+        amount,
+        direction: parsed?.direction ?? "out",
+        category: parsed?.category ?? "办公",
+        projectId,
+        ownerId: "me",
+        date: DEMO_TODAY,
+        sourceNoteId: note.id,
+      },
+      {
+        billRepository,
         idGenerator: { next: createId },
         clock: { now: () => new Date() },
         deviceId: session?.deviceId ?? null,
-      };
-      const createOne = async (item: NonNullable<typeof intentPreview>) => {
-        if (item.kind === "task") {
-          const task = await createTask(
-            { title: item.title || title, assigneeId: "me", priority: item.priority },
-            { taskRepository, ...common },
-          );
-          setTasks((current) => [task, ...current]);
-          await enqueueChange("task", task);
-        } else if (item.kind === "note") {
-          const note = await createNote(
-            { content: item.title || title, tags: item.tags },
-            { noteRepository, ...common },
-          );
-          setNotes((current) => [note, ...current]);
-          await enqueueChange("note", note);
-        } else if (item.kind === "bill") {
-          const bill = await createBill(
-            {
-              title: item.title || title,
-              amount: Number(amount) || item.amount || 0,
-              direction: item.direction ?? "out",
-              ownerId: "me",
-            },
-            { billRepository, ...common },
-          );
-          setBills((current) => [bill, ...current]);
-          await enqueueChange("bill", bill);
-        }
-      };
-      if (parsed.kind === "mixed") for (const item of parsed.components) await createOne(item);
-      else if (parsed.kind === "task" || parsed.kind === "note" || parsed.kind === "bill") await createOne(parsed);
-      else await createOne({ ...parsed, kind: mode, title: title || parsed.title });
-      setTitle("");
-      setAmount("");
-      setCaptureConfirmed(false);
-      void synchronize();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "创建任务失败");
-    }
+      },
+    );
+    const updatedNote: Note = {
+      ...note,
+      status: "converted",
+      links: [...note.links, { type: "bill", id: bill.id }],
+      convertedTo: [...note.convertedTo, { type: "bill", id: bill.id }],
+      updatedAt: new Date().toISOString(),
+      version: note.version + 1,
+      deviceId: session?.deviceId ?? note.deviceId,
+    };
+    await noteRepository.save(updatedNote);
+    setBills((prev) => [bill, ...prev]);
+    setNotes((prev) => prev.map((item) => (item.id === note.id ? updatedNote : item)));
+    updateMeta((prev) => ({
+      ...prev,
+      billExtras: {
+        ...prev.billExtras,
+        [bill.id]: {
+          scope: projectId ? "project" : "team",
+          reimbursementStatus: "approving",
+          receiptNote: `由闪念转换：${note.content}`,
+          payerId: "me",
+        },
+      },
+    }));
+    await enqueueChange("bill", bill);
+    await enqueueChange("note", updatedNote);
+    showToast("闪念已流转为账单并保留溯源");
   }
 
-  async function handleAuthenticate(event: FormEvent<HTMLFormElement>, action: "register" | "login") {
+  async function handleAuthenticate(event: FormEvent<HTMLFormElement>, action: "login" | "register") {
     event.preventDefault();
-    setError("");
+    setAuthError("");
     setAuthBusy(true);
     try {
       const client = new FastFlowApiClient(apiUrl, () => null);
@@ -248,7 +712,7 @@ export function App() {
           ? await client.register({
               email: authEmail,
               password: authPassword,
-              displayName: displayName || authEmail.split("@")[0] || "FastFlow 用户",
+              displayName: displayName || authEmail.split("@")[0] || "FastFlow 成员",
             })
           : await client.login({ email: authEmail, password: authPassword });
       const authorizedClient = new FastFlowApiClient(apiUrl, () => auth.token);
@@ -260,7 +724,7 @@ export function App() {
       await synchronize(nextSession);
       setAuthPassword("");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "登录失败");
+      setAuthError(reason instanceof Error ? reason.message : "连接云同步服务失败");
     } finally {
       setAuthBusy(false);
     }
@@ -271,12 +735,12 @@ export function App() {
       try {
         await new FastFlowApiClient(apiUrl, () => session.token).logout();
       } catch {
-        /* Local logout remains safe when offline. */
+        /* Local logout succeeds offline */
       }
     }
     await sessionStore.clear();
     setSession(null);
-    setSyncStatus("离线本地模式");
+    setSyncStatus("本地工作区 · 自动保存");
   }
 
   async function handleExport() {
@@ -285,11 +749,12 @@ export function App() {
       const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: "application/json" });
       const anchor = document.createElement("a");
       anchor.href = URL.createObjectURL(blob);
-      anchor.download = `fastflow-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      anchor.download = `fastflow-backup-${DEMO_TODAY}.json`;
       anchor.click();
       URL.revokeObjectURL(anchor.href);
+      showToast("已导出 JSON 备份");
     } catch {
-      setError("导出备份失败");
+      setAuthError("导出备份失败");
     }
   }
 
@@ -298,329 +763,295 @@ export function App() {
     try {
       await importWorkspace(JSON.parse(await file.text()));
       await loadWorkspace();
-      setError("");
+      setSyncOpen(false);
+      showToast("已恢复备份工作区");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "导入备份失败");
+      setAuthError(reason instanceof Error ? reason.message : "导入备份失败");
     }
   }
 
+  async function handleResetDemo() {
+    await seedWorkspace();
+    setSyncOpen(false);
+    setView("tasks");
+    setLedgerScope("team");
+    setLedgerMonth(DEMO_MONTH);
+    showToast("已重置小团队演示数据");
+  }
+
+  function handleSelectView(nextView: WorkspaceView) {
+    if (hostMode === "desktop-panel" && view === nextView && panelOpen) {
+      setPanelOpen(false);
+      return;
+    }
+    setView(nextView);
+    setPanelOpen(true);
+    setSelection(null);
+  }
+
+  function handleNavigateSelection(next: InspectorSelection) {
+    if (!next) {
+      setSelection(null);
+      return;
+    }
+    setPanelOpen(true);
+    if (next.type === "task") setView("tasks");
+    else if (next.type === "bill") setView("ledger");
+    else if (next.type === "note") setView("notes");
+    setSelection(next);
+  }
+
+  const activeTaskCount = useMemo(() => tasks.filter((item) => !item.completed).length, [tasks]);
+  const inboxNoteCount = useMemo(() => notes.filter((item) => item.status === "inbox").length, [notes]);
+  const pendingReimburseCount = useMemo(
+    () =>
+      bills.filter((bill) => {
+        const status = meta.billExtras[bill.id]?.reimbursementStatus;
+        return status === "pending" || status === "approving" || status === "payout";
+      }).length,
+    [bills, meta.billExtras],
+  );
+  const currentMember = meta.members[0] ?? DEFAULT_MEMBERS[0]!;
+  const isBoardWide = hostMode === "desktop-panel" && view === "board";
+
   return (
-    <main className="app-shell">
-      <header>
-        <p className="eyebrow">FASTFLOW / FOUNDATION</p>
-        <h1>先接住想法，再开始行动。</h1>
-        <p className="intro">工程化迁移的第一个可运行闭环：创建任务并保存在浏览器中。</p>
-      </header>
+    <div
+      className={`ff-stage ${hostMode === "desktop-panel" ? "is-desktop-stage" : "is-web-stage"}`}
+      data-host={hostMode}
+      data-panel-open={panelOpen ? "true" : "false"}
+      onClick={(event) => {
+        if (hostMode === "desktop-panel" && panelOpen && event.target === event.currentTarget) {
+          setPanelOpen(false);
+          setSyncOpen(false);
+        }
+      }}
+    >
+      <div className={`ff-shell-frame ${isBoardWide ? "is-board-wide" : ""}`}>
+        <div className="ff-dock-column">
+          <Dock
+            hostMode={hostMode}
+            panelOpen={panelOpen}
+            sidebarExpanded={sidebarExpanded}
+            activeView={view}
+            theme={theme}
+            currentMember={currentMember}
+            projects={meta.projects}
+            selectedProjectFilter={selectedProjectFilter}
+            syncConnected={Boolean(session)}
+            syncOpen={syncOpen}
+            taskCount={activeTaskCount}
+            noteCount={inboxNoteCount}
+            reimburseCount={pendingReimburseCount}
+            onQuickCapture={() => {
+              setPanelOpen(true);
+              requestAnimationFrame(() => captureInputRef.current?.focus());
+            }}
+            onSelectView={handleSelectView}
+            onToggleSidebar={() => setSidebarExpanded((prev) => !prev)}
+            onOpenCommand={() => {
+              setPanelOpen(true);
+              setCommandOpen(true);
+            }}
+            onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+            onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
+            onToggleSync={() => setSyncOpen((prev) => !prev)}
+            onSelectProjectFilter={(projectId) => setSelectedProjectFilter(projectId)}
+          />
 
-      <nav className="app-nav" aria-label="FastFlow navigation">
-        {(["overview", "tasks", "board", "notes", "ledger", "settings"] as const).map((item) => (
-          <button
-            key={item}
-            type="button"
-            className={view === item ? "selected" : "secondary"}
-            onClick={() => setView(item)}
-          >
-            {{ overview: "概览", tasks: "待办", board: "看板", notes: "闪念", ledger: "账本", settings: "设置" }[item]}
-          </button>
-        ))}
-      </nav>
-
-      <section className="sync-card" aria-label="账户与同步">
-        <div>
-          <p className="eyebrow">SYNC</p>
-          <strong>{session ? session.user.displayName : "尚未登录"}</strong>
-          <p className="sync-status">{syncStatus}</p>
+          <SyncPopover
+            open={syncOpen}
+            session={session}
+            syncStatus={syncStatus}
+            authEmail={authEmail}
+            authPassword={authPassword}
+            displayName={displayName}
+            authBusy={authBusy}
+            authError={authError}
+            fileInputRef={fileInputRef}
+            onClose={() => setSyncOpen(false)}
+            onAuthEmailChange={setAuthEmail}
+            onAuthPasswordChange={setAuthPassword}
+            onDisplayNameChange={setDisplayName}
+            onAuthenticate={(event, action) => void handleAuthenticate(event, action)}
+            onSyncNow={() => void synchronize()}
+            onLogout={() => void handleLogout()}
+            onExport={() => void handleExport()}
+            onImport={(file) => void handleImport(file)}
+            onResetDemo={() => void handleResetDemo()}
+          />
         </div>
-        {session ? (
-          <div className="sync-actions">
-            <button type="button" className="secondary" onClick={() => void synchronize()}>
-              立即同步
-            </button>
-            <button type="button" className="text-button" onClick={() => void handleLogout()}>
-              退出
+
+        {hostMode === "desktop-panel" && !panelOpen ? (
+          <div className="ff-collapsed-hint" role="status">
+            <button type="button" className="ff-summon-pill" onClick={() => setPanelOpen(true)}>
+              <span className="ff-flow-rule-inline" aria-hidden="true" />
+              <span>面板已收起，点击左侧 Dock 或按</span>
+              <kbd className="ff-kbd">N</kbd>
+              <span>随呼快流</span>
             </button>
           </div>
-        ) : (
-          <form className="auth-form" onSubmit={(event) => void handleAuthenticate(event, "login")}>
-            <input
-              aria-label="邮箱"
-              type="email"
-              value={authEmail}
-              onChange={(event) => setAuthEmail(event.target.value)}
-              placeholder="邮箱"
-              required
-            />
-            <input
-              aria-label="密码"
-              type="password"
-              value={authPassword}
-              onChange={(event) => setAuthPassword(event.target.value)}
-              placeholder="至少 8 位密码"
-              minLength={8}
-              required
-            />
-            <input
-              aria-label="显示名称"
-              value={displayName}
-              onChange={(event) => setDisplayName(event.target.value)}
-              placeholder="显示名称（注册用）"
-            />
-            <button disabled={authBusy} type="submit">
-              登录
-            </button>
-            <button
-              disabled={authBusy}
-              type="button"
-              className="secondary"
-              onClick={(event) => void handleAuthenticate(event as unknown as FormEvent<HTMLFormElement>, "register")}
-            >
-              注册
-            </button>
-          </form>
-        )}
-      </section>
+        ) : null}
 
-      <section className="capture-card" aria-labelledby="capture-title">
-        <h2 id="capture-title">快速捕捉</h2>
-        <form onSubmit={handleSubmit}>
-          <fieldset className="capture-type" aria-label="捕捉类型">
-            {(["task", "note", "bill"] as const).map((type) => (
-              <button
-                key={type}
-                type="button"
-                className={mode === type ? "selected" : ""}
-                onClick={() => setMode(type)}
-              >
-                {{ task: "任务", note: "闪念", bill: "账单" }[type]}
-              </button>
-            ))}
-          </fieldset>
-          <label htmlFor="capture-title-input">
-            {mode === "note" ? "闪念内容" : mode === "bill" ? "账单描述" : "任务内容"}
-          </label>
-          <div className="capture-row">
-            <input
-              id="capture-title-input"
-              value={title}
-              onChange={(event) => {
-                setTitle(event.target.value);
-                setCaptureConfirmed(false);
-                setError("");
-              }}
-              placeholder={
-                mode === "note"
-                  ? "例如：下周联系设计师"
-                  : mode === "bill"
-                    ? "例如：午饭"
-                    : "例如：完成 FastFlow 工程化迁移"
-              }
-              autoFocus
-            />
-            {mode === "bill" ? (
-              <input
-                className="amount-input"
-                aria-label="金额"
-                inputMode="decimal"
-                value={amount}
-                onChange={(event) => setAmount(event.target.value)}
-                placeholder="金额"
+        <main
+          className={`ff-work-panel ${panelOpen ? "is-open" : "is-collapsed"} ${selection ? "has-inspector" : ""}`}
+          aria-hidden={hostMode === "desktop-panel" && !panelOpen}
+        >
+          <TopCaptureBar
+            hostMode={hostMode}
+            activeView={view}
+            theme={theme}
+            inputRef={captureInputRef}
+            value={captureText}
+            overrideKind={captureOverride}
+            parsed={parsedCapture}
+            error={captureError}
+            captureToast={captureToast}
+            onChange={(next) => {
+              setCaptureText(next);
+              setCaptureOverride("auto");
+              setCaptureError("");
+            }}
+            onOverrideChange={setCaptureOverride}
+            onSubmit={(event) => void handleCaptureSubmit(event)}
+            onOpenCommand={() => setCommandOpen(true)}
+            onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+            onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
+            onCollapsePanel={() => setPanelOpen(false)}
+          />
+
+          <div className="ff-panel-body">
+            <div className="ff-panel-content">
+              {view === "tasks" ? (
+                <TasksView
+                  tasks={tasks}
+                  taskExtras={meta.taskExtras}
+                  projects={meta.projects}
+                  members={meta.members}
+                  filterTab={taskFilterTab}
+                  onlyMine={onlyMine}
+                  selectedProjectFilter={selectedProjectFilter}
+                  selectedTaskId={selection?.type === "task" ? selection.id : null}
+                  onFilterTabChange={setTaskFilterTab}
+                  onOnlyMineChange={setOnlyMine}
+                  onClearProjectFilter={() => setSelectedProjectFilter(null)}
+                  onToggleTask={(task) => void toggleTask(task)}
+                  onSelectTask={(taskId) =>
+                    setSelection((prev) =>
+                      prev?.type === "task" && prev.id === taskId ? null : { type: "task", id: taskId },
+                    )
+                  }
+                  onFocusCapture={() => captureInputRef.current?.focus()}
+                />
+              ) : null}
+
+              {view === "board" ? (
+                <KanbanView
+                  tasks={tasks}
+                  taskExtras={meta.taskExtras}
+                  projects={meta.projects}
+                  members={meta.members}
+                  selectedProjectFilter={selectedProjectFilter}
+                  selectedTaskId={selection?.type === "task" ? selection.id : null}
+                  onSelectTask={(taskId) =>
+                    setSelection((prev) =>
+                      prev?.type === "task" && prev.id === taskId ? null : { type: "task", id: taskId },
+                    )
+                  }
+                  onMoveTask={(taskId, column, beforeTaskId) => void moveTask(taskId, column, beforeTaskId)}
+                  onQuickCreateTask={quickCreateColumnTask}
+                />
+              ) : null}
+
+              {view === "ledger" ? (
+                <LedgerView
+                  bills={bills}
+                  billExtras={meta.billExtras}
+                  projects={meta.projects}
+                  members={meta.members}
+                  scope={ledgerScope}
+                  scopeProjectId={ledgerProjectId}
+                  monthKey={ledgerMonth}
+                  typeFilter={ledgerTypeFilter}
+                  selectedBillId={selection?.type === "bill" ? selection.id : null}
+                  onScopeChange={setLedgerScope}
+                  onScopeProjectChange={setLedgerProjectId}
+                  onMonthChange={setLedgerMonth}
+                  onTypeFilterChange={setLedgerTypeFilter}
+                  onSelectBill={(billId) =>
+                    setSelection((prev) =>
+                      prev?.type === "bill" && prev.id === billId ? null : { type: "bill", id: billId },
+                    )
+                  }
+                  onAdvanceReimbursement={advanceReimbursement}
+                />
+              ) : null}
+
+              {view === "notes" ? (
+                <NotesView
+                  notes={notes}
+                  tasks={tasks}
+                  bills={bills}
+                  selectedNoteId={selection?.type === "note" ? selection.id : null}
+                  onSelectNote={(noteId) =>
+                    setSelection((prev) =>
+                      prev?.type === "note" && prev.id === noteId ? null : { type: "note", id: noteId },
+                    )
+                  }
+                  onTogglePin={(note) => void updateNote({ ...note, pinned: !note.pinned })}
+                  onConvertToTask={(note) => void convertNoteToTask(note)}
+                  onConvertToBill={(note) => void convertNoteToBill(note)}
+                  onJumpToConverted={(type, id) => handleNavigateSelection({ type, id })}
+                  onFocusCapture={() => captureInputRef.current?.focus()}
+                />
+              ) : null}
+            </div>
+
+            {selection ? (
+              <ContextInspector
+                selection={selection}
+                tasks={tasks}
+                notes={notes}
+                bills={bills}
+                taskExtras={meta.taskExtras}
+                billExtras={meta.billExtras}
+                projects={meta.projects}
+                members={meta.members}
+                onClose={() => setSelection(null)}
+                onUpdateTask={(task, patch) => void updateTask(task, patch)}
+                onDeleteTask={(task) => void deleteTask(task)}
+                onUpdateBill={(bill, patch) => void updateBill(bill, patch)}
+                onDeleteBill={(bill) => void deleteBill(bill)}
+                onUpdateNote={(note) => void updateNote(note)}
+                onDeleteNote={(note) => void deleteNote(note)}
+                onConvertNoteToTask={(note) => void convertNoteToTask(note)}
+                onConvertNoteToBill={(note) => void convertNoteToBill(note)}
+                onNavigateSelection={handleNavigateSelection}
               />
             ) : null}
-            <button type="submit">{mode === "note" ? "保存闪念" : mode === "bill" ? "记一笔" : "创建任务"}</button>
           </div>
-          {intentPreview ? (
-            <p className="intent-preview">
-              {intentPreview.kind === "bill"
-                ? `识别为${intentPreview.direction === "in" ? "收入" : "支出"}：¥${intentPreview.amount}${intentPreview.projectQuery ? ` · #${intentPreview.projectQuery}` : ""}`
-                : `识别到任务${intentPreview.priority ? ` · ${intentPreview.priority === "high" ? "高优先级" : intentPreview.priority === "mid" ? "中优先级" : "低优先级"}` : ""}${intentPreview.dueText ? ` · ${intentPreview.dueText}` : ""}`}
-              {intentPreview.needsConfirmation ? (
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => {
-                    setCaptureConfirmed(true);
-                    setError("");
-                  }}
-                >
-                  确认此分类
-                </button>
-              ) : null}
-            </p>
-          ) : null}
-          {error ? (
-            <p className="error" role="alert">
-              {error}
-            </p>
-          ) : null}
-        </form>
-      </section>
 
-      {view === "overview" || view === "tasks" ? (
-        <section className="task-list" aria-labelledby="task-list-title">
-          <div className="section-heading">
-            <h2 id="task-list-title">未完成任务</h2>
-            <span>{activeTasks.length}</span>
-          </div>
-          {activeTasks.length === 0 ? (
-            <p className="empty">还没有任务。写下一件最重要的事。</p>
-          ) : (
-            <ul>
-              {activeTasks.map((task) => (
-                <li key={task.id}>
-                  <button
-                    className="task-marker"
-                    aria-label={`完成 ${task.title}`}
-                    onClick={() => void toggleTask(task)}
-                  />
-                  <span>{task.title}</span>
-                  <button
-                    className="text-button compact"
-                    aria-label={`删除 ${task.title}`}
-                    onClick={() => void deleteTask(task)}
-                  >
-                    删除
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      ) : null}
+          <KeycapBar hostMode={hostMode} syncStatus={syncStatus} />
+        </main>
+      </div>
 
-      {view === "board" ? (
-        <section className="task-list">
-          <h2>看板</h2>
-          <div className="board-grid">
-            {(["backlog", "week", "doing", "review", "done"] as const).map((column) => (
-              <div className="board-column" key={column}>
-                <h3>
-                  {{ backlog: "待排期", week: "本周", doing: "进行中", review: "待验收", done: "已完成" }[column]}
-                </h3>
-                {tasks
-                  .filter((task) => task.column === column)
-                  .map((task) => (
-                    <div className="board-card" key={task.id}>
-                      <span>{task.title}</span>
-                      <select
-                        aria-label={`移动 ${task.title}`}
-                        value={task.column ?? "backlog"}
-                        onChange={(event) => void moveTask(task, event.target.value as Task["column"])}
-                      >
-                        {(["backlog", "week", "doing", "review", "done"] as const).map((target) => (
-                          <option key={target} value={target}>
-                            {
-                              { backlog: "待排期", week: "本周", doing: "进行中", review: "待验收", done: "已完成" }[
-                                target
-                              ]
-                            }
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      {view === "notes" ? (
-        <section className="task-list">
-          <h2>闪念箱</h2>
-          {notes.length ? (
-            <ul>
-              {notes.map((note) => (
-                <li key={note.id}>
-                  <span>{note.content}</span>
-                  {note.status === "inbox" ? (
-                    <button className="secondary compact" onClick={() => void convertNoteToTask(note)}>
-                      转为任务
-                    </button>
-                  ) : (
-                    <small>已转换</small>
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="empty">暂无闪念</p>
-          )}
-        </section>
-      ) : null}
-
-      {view === "ledger" ? (
-        <section className="task-list">
-          <h2>账本</h2>
-          {bills.length ? (
-            <ul>
-              {bills.map((bill) => (
-                <li key={bill.id}>
-                  <span>{bill.title}</span>
-                  <b>
-                    {bill.direction === "in" ? "+" : "-"}¥{bill.amount}
-                  </b>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="empty">暂无流水</p>
-          )}
-        </section>
-      ) : null}
-
-      <section className="collections" aria-label="闪念和账本">
-        <div className="collection">
-          <div className="section-heading">
-            <h2>闪念箱</h2>
-            <span>{notes.length}</span>
-          </div>
-          {notes.length === 0 ? (
-            <p className="empty">还没有闪念。</p>
-          ) : (
-            notes.slice(0, 3).map((note) => <p key={note.id}>{note.content}</p>)
-          )}
-        </div>
-        <div className="collection">
-          <div className="section-heading">
-            <h2>账本</h2>
-            <span>{bills.length}</span>
-          </div>
-          {bills.length === 0 ? (
-            <p className="empty">还没有流水。</p>
-          ) : (
-            bills.slice(0, 3).map((bill) => (
-              <p key={bill.id}>
-                {bill.title}
-                <b>−¥{bill.amount}</b>
-              </p>
-            ))
-          )}
-        </div>
-      </section>
-
-      {view === "settings" ? (
-        <section className="data-tools" aria-labelledby="data-tools-title">
-          <div>
-            <h2 id="data-tools-title">数据与备份</h2>
-            <p>数据保存在本机 IndexedDB。导入会替换当前工作区内容。</p>
-          </div>
-          <div className="data-actions">
-            <button type="button" onClick={() => void handleExport()}>
-              导出 JSON
-            </button>
-            <button type="button" className="secondary" onClick={() => fileInputRef.current?.click()}>
-              导入 JSON
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/json"
-              hidden
-              onChange={(event) => void handleImport(event.target.files?.[0])}
-            />
-          </div>
-        </section>
-      ) : null}
-    </main>
+      <CommandPalette
+        open={commandOpen}
+        tasks={tasks}
+        notes={notes}
+        bills={bills}
+        projects={meta.projects}
+        theme={theme}
+        hostMode={hostMode}
+        onClose={() => setCommandOpen(false)}
+        onNavigate={(nextView, nextSelection) => {
+          setPanelOpen(true);
+          setView(nextView);
+          setSelection(nextSelection ?? null);
+        }}
+        onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+        onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
+        onResetDemo={() => void handleResetDemo()}
+      />
+    </div>
   );
 }

@@ -34,9 +34,67 @@ describe("parseCapture", () => {
     });
   });
 
-  it("不把普通数字误判成账单", () => {
-    expect(parseCapture("修复 3 个 bug")).toMatchObject({ kind: "task", title: "修复 3 个 bug" });
-    expect(parseCapture("统计 2026 年完成率")).not.toMatchObject({ kind: "bill" });
+  it("不把普通数字和日期周期误判成账单", () => {
+    expect(parseCapture("修复 3 个 bug")).toMatchObject({ kind: "task", title: "修复 3 个 bug", amount: null });
+    expect(parseCapture("统计 2026 年完成率")).toMatchObject({
+      kind: "task",
+      title: "统计 2026 年完成率",
+      amount: null,
+    });
+    expect(parseCapture("整理 11 月差旅报销凭证并同步财务 #行政")).toMatchObject({
+      kind: "task",
+      title: "整理 11 月差旅报销凭证并同步财务",
+      projectQuery: "行政",
+      amount: null,
+      direction: null,
+      needsConfirmation: false,
+    });
+    expect(parseCapture("3日提交报销单 #财务")).toMatchObject({
+      kind: "task",
+      title: "3日提交报销单",
+      projectQuery: "财务",
+      amount: null,
+    });
+    expect(parseCapture("Q4 预算核对 #行政")).toMatchObject({
+      kind: "task",
+      title: "Q4 预算核对",
+      projectQuery: "行政",
+      amount: null,
+    });
+    expect(parseCapture("第3周迭代复盘并整理费用清单 #快流")).toMatchObject({
+      kind: "task",
+      title: "第3周迭代复盘并整理费用清单",
+      projectQuery: "快流",
+      amount: null,
+    });
+    expect(parseCapture("跟进客户交付 ^11-28 #品牌官网")).toMatchObject({
+      kind: "task",
+      title: "跟进客户交付",
+      dueText: "11-28",
+      amount: null,
+    });
+  });
+
+  it("准确解析带报销与无币种单位的日常账单", () => {
+    expect(parseCapture("阿里云服务器 1200 #快流 报销 @张三")).toMatchObject({
+      kind: "bill",
+      title: "阿里云服务器",
+      amount: 1200,
+      direction: "out",
+      category: "服务费",
+      projectQuery: "快流",
+      assigneeQuery: "张三",
+      reimbursable: true,
+    });
+    expect(parseCapture("午饭 48.5 #团建")).toMatchObject({
+      kind: "bill",
+      title: "午饭",
+      amount: 48.5,
+      direction: "out",
+      category: "餐饮",
+      projectQuery: "团建",
+      reimbursable: false,
+    });
   });
 
   it("识别闪念并保留标签", () => {

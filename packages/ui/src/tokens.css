@@ -1,21 +1,120 @@
-@import url("https://api.fontshare.com/v2/css?f[]=satoshi@400,500,600,700&display=swap");
-@import url("https://fonts.googleapis.com/css2?family=Geist+Mono:wght@500&family=Noto+Sans+SC:wght@400;500;600&display=swap");
+:root,
+[data-theme="light"] {
+  color-scheme: light;
 
-:root {
-  --ff-canvas: #f2efe7;
-  --ff-surface: #fbfaf6;
-  --ff-ink: #191a16;
-  --ff-ink-secondary: #55564f;
-  --ff-ink-muted: #898a82;
-  --ff-rule: #d8d4c9;
-  --ff-rule-soft: #e7e3da;
-  --ff-accent: #c65338;
-  --ff-accent-soft: #f3ded6;
-  --ff-danger: #c65338;
+  /* 4-step Warm Paper surface ramp */
+  --ff-bg-rail: #eae6dc;
+  --ff-bg-canvas: #f2efe7;
+  --ff-bg-surface: #fbfaf6;
+  --ff-bg-raised: #e7e3d8;
+
+  /* 3-role ink hierarchy (WCAG AA verified >= 5.0:1) */
+  --ff-ink-primary: #191a16;
+  --ff-ink-secondary: #4f5049;
+  --ff-ink-muted: #68665e;
+
+  /* 2-step hairlines */
+  --ff-border-subtle: rgba(25, 26, 22, 0.08);
+  --ff-border-strong: rgba(25, 26, 22, 0.16);
+
+  /* Single brand accent: Terracotta Flow Signal */
+  --ff-accent: #b8472e;
+  --ff-accent-soft: rgba(184, 71, 46, 0.1);
+
+  /* Primary CTA pair */
+  --ff-cta-bg: #191a16;
+  --ff-cta-ink: #fbfaf6;
+
+  /* Restrained semantic states (WCAG AA verified) */
+  --ff-positive: #16794b;
+  --ff-positive-soft: rgba(22, 121, 75, 0.1);
+  --ff-negative: #c43b2b;
+  --ff-negative-soft: rgba(196, 59, 43, 0.1);
+  --ff-warning: #9a6112;
+  --ff-warning-soft: rgba(154, 97, 18, 0.11);
+
+  /* Neutral elevation */
+  --ff-shadow-card: 0 1px 2px rgba(25, 26, 22, 0.04);
+  --ff-shadow-panel: 0 12px 36px rgba(25, 26, 22, 0.1);
+  --ff-shadow-popover: 0 8px 24px rgba(25, 26, 22, 0.12);
+  --ff-row-active-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+
+  /* Zero-CDN local/system typography stack */
+  --ff-font-sans:
+    "Geist", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans SC", system-ui, -apple-system,
+    sans-serif;
+  --ff-font-mono: "Geist Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* 4px spacing scale */
+  --ff-space-1: 4px;
+  --ff-space-2: 8px;
+  --ff-space-3: 12px;
+  --ff-space-4: 16px;
+  --ff-space-5: 20px;
+  --ff-space-6: 24px;
+  --ff-space-8: 32px;
+  --ff-space-10: 40px;
+  --ff-space-12: 48px;
+
+  /* Nested radius ladder */
+  --ff-radius-xs: 4px;
   --ff-radius-sm: 8px;
-  --ff-radius-md: 10px;
-  --ff-radius-lg: 14px;
-  --ff-font-sans: Satoshi, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --ff-font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, monospace;
-  --ff-ease: cubic-bezier(0.22, 0.8, 0.28, 1);
+  --ff-radius-md: 12px;
+  --ff-radius-lg: 16px;
+  --ff-radius-pill: 9999px;
+
+  /* Single motion curve */
+  --ff-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ff-duration-fast: 140ms;
+  --ff-duration-overlay: 180ms;
+  --ff-duration-panel: 220ms;
+
+  /* Compatibility aliases */
+  --ff-canvas: var(--ff-bg-canvas);
+  --ff-surface: var(--ff-bg-surface);
+  --ff-ink: var(--ff-ink-primary);
+  --ff-rule: var(--ff-border-strong);
+  --ff-rule-soft: var(--ff-border-subtle);
+  --ff-danger: var(--ff-negative);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* 4-step Warm Graphite (1% warm tint) surface ramp */
+  --ff-bg-rail: #111110;
+  --ff-bg-canvas: #161615;
+  --ff-bg-surface: #1f1f1d;
+  --ff-bg-raised: #282825;
+
+  /* 3-role ink hierarchy (WCAG AA verified >= 4.9:1) */
+  --ff-ink-primary: #efece6;
+  --ff-ink-secondary: #b4b1a8;
+  --ff-ink-muted: #8e8c84;
+
+  /* 2-step hairlines */
+  --ff-border-subtle: rgba(239, 236, 230, 0.08);
+  --ff-border-strong: rgba(239, 236, 230, 0.16);
+
+  /* Single brand accent: Terracotta Flow Signal */
+  --ff-accent: #e06a4e;
+  --ff-accent-soft: rgba(224, 106, 78, 0.14);
+
+  /* Primary CTA pair: parchment on graphite */
+  --ff-cta-bg: #efece6;
+  --ff-cta-ink: #161615;
+
+  /* Restrained semantic states (WCAG AA verified) */
+  --ff-positive: #4cc38a;
+  --ff-positive-soft: rgba(76, 195, 138, 0.14);
+  --ff-negative: #e56353;
+  --ff-negative-soft: rgba(229, 99, 83, 0.14);
+  --ff-warning: #d9a043;
+  --ff-warning-soft: rgba(217, 160, 67, 0.14);
+
+  /* Surface steps carry depth; neutral shadow reserved for floating frames */
+  --ff-shadow-card: none;
+  --ff-shadow-panel: 0 20px 56px rgba(0, 0, 0, 0.42);
+  --ff-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.48);
+  --ff-row-active-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }

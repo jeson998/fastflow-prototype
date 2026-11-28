@@ -20,6 +20,7 @@ export interface CaptureResult {
   amount: number | null;
   direction: BillDirection | null;
   category: string | null;
+  reimbursable: boolean;
   tags: string[];
   alternatives: CaptureCandidate[];
   components: CaptureResult[];
@@ -38,6 +39,8 @@ const C = {
     "\u65e9\u9910",
     "\u5348\u9910",
     "\u665a\u9910",
+    "\u805a\u9910",
+    "\u56e2\u5efa",
   ],
   transport: [
     "\u6253\u8f66",
@@ -48,6 +51,7 @@ const C = {
     "\u8f66\u7968",
     "\u505c\u8f66",
     "\u516c\u4ea4",
+    "\u5dee\u65c5",
   ],
   service: ["\u670d\u52a1\u5668", "\u57df\u540d", "\u4e91\u670d\u52a1", "vps", "\u5e26\u5bbd", "oss", "cdn", "gpu"],
   tool: ["\u8f6f\u4ef6", "\u8ba2\u9605", "\u4f1a\u5458", "api", "\u989d\u5ea6", "app", "\u63d2\u4ef6"],
@@ -73,6 +77,10 @@ const C = {
     "\u5f00\u53d1",
     "\u4e0b\u5468",
     "\u660e\u5929",
+    "\u540c\u6b65",
+    "\u6838\u5bf9",
+    "\u8bc4\u5ba1",
+    "\u590d\u76d8",
   ],
   note: [
     "\u60f3\u6cd5",
@@ -109,6 +117,8 @@ const C = {
     "\uffe5",
   ],
 } as const;
+
+const BILL_CATEGORY_CUES: readonly string[] = [...C.food, ...C.transport, ...C.service, ...C.tool];
 
 function normalize(input: string): string {
   return input
@@ -164,30 +174,68 @@ function chineseNumber(value: string): number | null {
   return total + section + current || null;
 }
 
-function extractAmount(input: string): { amount: number; raw: string; direction: BillDirection } | null {
-  const explicit = input.match(
+function maskNonAmountNumbers(input: string): string {
+  const mask = (segment: string) => " ".repeat(segment.length);
+  return (
+    input
+      // Mask metadata tokens (#project, @member, ^dueDate) so numbers in tags/dates never leak
+      .replace(/[#@^][^\s#@!^,;]+/g, mask)
+      // Mask ISO/slash/dash dates such as 2026-11-28, 2026/11/28, 11-28, 11/28
+      .replace(/\b\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?\b/g, mask)
+      .replace(/\b\d{1,2}[-/]\d{1,2}\b/g, mask)
+      // Mask quarters, versions, phases, and Chinese ordinals (Q4, v2.1, P0, 第3周, 第 2 期)
+      .replace(
+        /(?:\u7b2c|[QqVvPp]\s*)\d+(?:\.\d+)*(?:\s*(?:\u5468|\u671f|\u7248|\u5929|\u6b21|\u6761|\u9879|\u4e2a|\u5b63\u5ea6))?/g,
+        mask,
+      )
+      // Mask numbers attached to temporal, duration, percentage, or counting units
+      .replace(
+        /(?<![\d.])\d+(?:\.\d+)?\s*(?:\u5e74|\u6708\u4efd|\u6708|\u65e5|\u53f7|\u5468|\u661f\u671f|\u5b63\u5ea6|\u70b9|\u65f6|\u5c0f\u65f6|\u5206\u949f|\u5206|\u79d2|\u5929|\u665a|\u4e2a|\u9879|\u6761|\u7b14|\u4efd|\u6b21|\u4eba|\u4f4d|\u540d|\u9875|\u7248|\u671f|\u697c|\u5c42|\u53f0|\u4ef6|\u5957|\u5f20|\u672c|\u7ec4|\u6298|%)/g,
+        mask,
+      )
+  );
+}
+
+function extractAmount(
+  input: string,
+): { amount: number; raw: string; direction: BillDirection; reimbursable: boolean } | null {
+  const masked = maskNonAmountNumbers(input);
+  const explicit = masked.match(
     /[\u00a5\uffe5]\s*([+-]?\d+(?:\.\d{1,2})?)|([+-]?\d+(?:\.\d{1,2})?)\s*(?:\u5143|\u5757|\u4eba\u6c11\u5e01)/i,
   );
-  const chinese = input.match(
+  const chinese = masked.match(
     /([\u96f6\u3007\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07\u70b9]+)\s*(?:\u5143|\u5757|\u4eba\u6c11\u5e01)/,
   );
-  const signed = input.match(/([+-])\s*(\d+(?:\.\d{1,2})?)/);
-  const plain = input.match(/(?<![\d.])(\d+(?:\.\d{1,2})?)(?![\d.])/);
-  const match = explicit ?? chinese ?? signed ?? (C.bill.some((cue) => input.includes(cue)) ? plain : null);
+  const signed = masked.match(/(?:^|\s)([+-])\s*(\d+(?:\.\d{1,2})?)(?![\d.])/);
+  const plain = masked.match(/(?<![\d.A-Za-z])(\d+(?:\.\d{1,2})?)(?![\d.A-Za-z])/);
+  const lower = input.toLowerCase();
+  const hasMoneyOrCategoryCue =
+    C.bill.some((cue) => lower.includes(cue)) || BILL_CATEGORY_CUES.some((cue) => lower.includes(cue));
+  const match = explicit ?? chinese ?? signed ?? (hasMoneyOrCategoryCue ? plain : null);
   if (!match) return null;
-  const raw = match[1] && /^[-+]?\d/.test(match[1]) ? match[1] : (match[2] ?? match[0]);
+
+  const matchedText = match[0].trim();
+  const raw =
+    match === signed
+      ? `${match[1]}${match[2]}`
+      : match[1] && /^[-+]?\d/.test(match[1])
+        ? match[1]
+        : (match[2] ?? matchedText);
   const amount = chinese ? chineseNumber(chinese[1] ?? "") : Number(raw.replace(/[^\d.]/g, ""));
   if (!amount || !Number.isFinite(amount)) return null;
+
+  const hasIncomeCue =
+    /\u6536\u5165|\u5230\u8d26|\u6536\u5230|\u5de5\u8d44|\u9000\u6b3e|\u5c3e\u6b3e|\u9884\u4ed8\u6b3e/.test(input);
+  const hasReimburseCue = /\u62a5\u9500/.test(input);
   const direction: BillDirection =
-    match === signed
-      ? signed[1] === "+"
-        ? "in"
-        : "out"
-      : raw.startsWith("+") ||
-          /\u6536\u5165|\u5230\u8d26|\u6536\u5230|\u5de5\u8d44|\u9000\u6b3e|\u62a5\u9500/.test(input)
-        ? "in"
-        : "out";
-  return { amount: Math.abs(amount), raw: match[0], direction };
+    match === signed ? (signed[1] === "+" ? "in" : "out") : raw.startsWith("+") || hasIncomeCue ? "in" : "out";
+
+  return {
+    amount: Math.abs(amount),
+    raw: matchedText,
+    direction,
+    reimbursable: hasReimburseCue && direction === "out",
+  };
 }
 
 function metadata(input: string) {
@@ -208,8 +256,9 @@ function metadata(input: string) {
     .filter((tag): tag is string => Boolean(tag));
   return { projectQuery, assigneeQuery, priority, dueText, tags };
 }
-function cleanTitle(input: string, amountRaw: string | null): string {
-  return input
+
+function cleanTitle(input: string, amountRaw: string | null, stripStandaloneReimburse: boolean): string {
+  let cleaned = input
     .replace(amountRaw ?? /(?!x)x/, " ")
     .replace(/#[^\s#@!^,;]+/g, "")
     .replace(/@[^\s#@!^,;]+/g, "")
@@ -222,7 +271,17 @@ function cleanTitle(input: string, amountRaw: string | null): string {
     .replace(/\s+/g, " ")
     .replace(/^[,;.\u3001]\s*|[,;.\u3001]\s*$/g, "")
     .trim();
+
+  if (stripStandaloneReimburse) {
+    const withoutFlag = cleaned
+      .replace(/(?:^|\s)\u62a5\u9500(?=\s|$)/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (withoutFlag) cleaned = withoutFlag;
+  }
+  return cleaned;
 }
+
 export function guessBillCategory(title: string, direction: BillDirection): string {
   const t = title.toLowerCase();
   if (C.food.some((k) => t.includes(k))) return "\u9910\u996e";
@@ -236,7 +295,7 @@ function segmentResult(rawText: string): CaptureResult {
   const input = normalize(rawText);
   const meta = metadata(input);
   const amount = extractAmount(input);
-  const title = cleanTitle(input, amount?.raw ?? null);
+  const title = cleanTitle(input, amount?.raw ?? null, Boolean(amount?.reimbursable));
   const billScore = amount
     ? 5 +
       C.bill.filter((cue) => input.includes(cue)).length +
@@ -257,7 +316,7 @@ function segmentResult(rawText: string): CaptureResult {
   const first = scores[0] ?? { kind: "task" as const, score: 0 };
   const second = scores[1] ?? { kind: "note" as const, score: 0 };
   const winner =
-    noteScore > 0 && !C.task.some((cue) => input.includes(cue)) && !meta.priority && !meta.dueText
+    noteScore > 0 && !amount && !C.task.some((cue) => input.includes(cue)) && !meta.priority && !meta.dueText
       ? "note"
       : first.score > 0
         ? first.kind
@@ -279,8 +338,6 @@ function segmentResult(rawText: string): CaptureResult {
             : "action-or-due-date-cue",
       ],
     }));
-  // Zero-signal free text defaults to a task and should create immediately (no confirm gate).
-  // Low-signal or competing cues still require confirmation.
   const noSignal = first.score === 0;
   const needsConfirmation =
     noSignal && winner === "task"
@@ -299,6 +356,7 @@ function segmentResult(rawText: string): CaptureResult {
     amount: amount?.amount ?? null,
     direction: amount?.direction ?? null,
     category: amount ? guessBillCategory(title, amount.direction) : null,
+    reimbursable: amount?.reimbursable ?? false,
     tags: meta.tags,
     alternatives,
     components: [],

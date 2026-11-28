@@ -1,10 +1,10 @@
 {
-  "name": "FastFlow",
+  "name": "快流 FastFlow",
   "short_name": "FastFlow",
-  "description": "本地优先的任务、闪念与账单快速捕捉工具",
+  "description": "面向小团队的随呼随隐任务编排、看板与三层财务账本",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f7f1e6",
-  "theme_color": "#b85640",
+  "background_color": "#F2EFE7",
+  "theme_color": "#B8472E",
   "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
 }

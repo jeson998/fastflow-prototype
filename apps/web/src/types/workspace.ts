@@ -1,0 +1,82 @@
+import type { BillId, NoteId, TaskColumn, TaskId } from "@fastflow/domain";
+
+export type WorkspaceView = "tasks" | "board" | "ledger" | "notes";
+export type HostMode = "desktop-panel" | "web";
+export type TaskFilterTab = "today" | "week" | "inbox" | "all";
+export type LedgerScope = "personal" | "team" | "project";
+export type LedgerTypeFilter = "all" | "out" | "in" | "reimburse";
+export type NoteFilterTab = "all" | "pinned" | "inbox" | "converted";
+
+export type ReimbursementStatus = "none" | "pending" | "approving" | "payout" | "reimbursed" | "reconciled";
+
+export interface TeamMember {
+  id: string;
+  name: string;
+  short: string;
+  role: string;
+  dotColor: string;
+}
+
+export interface WorkspaceProject {
+  id: string;
+  name: string;
+  dotColor: string;
+  monthlyBudget: number;
+  isTeam: boolean;
+}
+
+export interface TaskSubtask {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
+export interface TaskExtra {
+  subtasks: TaskSubtask[];
+  blockedByIds: TaskId[];
+  startDate: string | null;
+  sourceNoteId: NoteId | null;
+  summary: string;
+}
+
+export interface BillExtra {
+  scope: LedgerScope;
+  reimbursementStatus: ReimbursementStatus;
+  receiptNote: string;
+  payerId: string;
+}
+
+export interface WorkspaceMetaStore {
+  version: 1;
+  seeded: boolean;
+  members: TeamMember[];
+  projects: WorkspaceProject[];
+  taskExtras: Record<TaskId, TaskExtra>;
+  billExtras: Record<BillId, BillExtra>;
+}
+
+export type InspectorSelection =
+  { type: "task"; id: TaskId } | { type: "bill"; id: BillId } | { type: "note"; id: NoteId } | null;
+
+export const BOARD_COLUMNS: readonly { id: Exclude<TaskColumn, null>; label: string }[] = [
+  { id: "week", label: "本周待办" },
+  { id: "doing", label: "进行中" },
+  { id: "review", label: "待验收" },
+  { id: "done", label: "已完成" },
+] as const;
+
+export const REIMBURSEMENT_LABELS: Record<ReimbursementStatus, string> = {
+  none: "无需报销",
+  pending: "待提交",
+  approving: "审批中",
+  payout: "待打款",
+  reimbursed: "已报销",
+  reconciled: "已对账",
+};
+
+export const REIMBURSEMENT_NEXT: Partial<Record<ReimbursementStatus, { next: ReimbursementStatus; action: string }>> = {
+  pending: { next: "approving", action: "提交审批" },
+  approving: { next: "payout", action: "审批通过" },
+  payout: { next: "reimbursed", action: "确认打款" },
+  reimbursed: { next: "reconciled", action: "标记已对账" },
+};
