@@ -1,30 +1,73 @@
-import type { Task, TaskColumn } from "@fastflow/domain";
-import { ChevronLeft, ChevronRight, Link2, ListChecks, Plus } from "lucide-react";
-import { useState } from "react";
+import type { Bill, Task, TaskColumn, TaskPriority } from "@fastflow/domain";
+import { ChevronDown, ChevronLeft, ChevronRight, Link2, ListChecks, Plus } from "lucide-react";
+import { useMemo, useState } from "react";
 import type { DragEvent, FormEvent } from "react";
 import { BOARD_COLUMNS } from "../types/workspace";
 import type { TaskExtra, TeamMember, WorkspaceProject } from "../types/workspace";
-import { formatDueBadge } from "../utils/format";
+import { DEMO_MONTH, formatDueBadge, formatMoney } from "../utils/format";
+
+export type SwimlaneMode = "project" | "member" | "priority" | "flat";
+
+export interface KanbanTaskPatch {
+  projectId?: string | null;
+  assigneeId?: string;
+  priority?: TaskPriority;
+}
 
 interface KanbanViewProps {
   tasks: Task[];
+  bills: Bill[];
   taskExtras: Record<string, TaskExtra>;
   projects: WorkspaceProject[];
   members: TeamMember[];
   selectedProjectFilter: string | null;
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
-  onMoveTask: (taskId: string, column: Exclude<TaskColumn, null>, beforeTaskId?: string | null) => void;
-  onQuickCreateTask: (title: string, column: Exclude<TaskColumn, null>) => Promise<void>;
+  onMoveTask: (
+    taskId: string,
+    column: Exclude<TaskColumn, null>,
+    beforeTaskId?: string | null,
+    patch?: KanbanTaskPatch,
+  ) => void;
+  onQuickCreateTask: (title: string, column: Exclude<TaskColumn, null>, patch?: KanbanTaskPatch) => Promise<void>;
 }
 
 interface DropIndicator {
+  laneId: string;
   column: Exclude<TaskColumn, null>;
   beforeTaskId: string | null;
 }
 
+interface LaneDefinition {
+  id: string;
+  title: string;
+  subtitle?: string;
+  dotColor?: string;
+  avatarText?: string;
+  budgetBrief?: string;
+  patch: KanbanTaskPatch;
+  matches: (task: Task) => boolean;
+}
+
+const SWIMLANE_TABS: readonly { id: SwimlaneMode; label: string }[] = [
+  { id: "project", label: "项目泳道" },
+  { id: "member", label: "成员泳道" },
+  { id: "priority", label: "优先级泳道" },
+  { id: "flat", label: "平铺列" },
+];
+
+const VALID_COLUMNS = new Set<string>(["backlog", "week", "doing", "review", "done"]);
+
+function resolveTaskColumn(task: Task): Exclude<TaskColumn, null> {
+  if (task.completed || task.column === "done") return "done";
+  if (task.column && VALID_COLUMNS.has(task.column)) return task.column;
+  // Fallback so legacy or null-column tasks are always visible on the board
+  return "week";
+}
+
 export function KanbanView({
   tasks,
+  bills,
   taskExtras,
   projects,
   members,
@@ -34,28 +77,125 @@ export function KanbanView({
   onMoveTask,
   onQuickCreateTask,
 }: KanbanViewProps) {
+  const [swimlaneMode, setSwimlaneMode] = useState<SwimlaneMode>("project");
   const [backlogOpen, setBacklogOpen] = useState(false);
   const [memberFilter, setMemberFilter] = useState<string>("all");
+  const [collapsedLanes, setCollapsedLanes] = useState<Record<string, boolean>>({});
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropIndicator | null>(null);
-  const [addingColumn, setAddingColumn] = useState<Exclude<TaskColumn, null> | null>(null);
+  const [addingTarget, setAddingTarget] = useState<{
+    laneId: string;
+    column: Exclude<TaskColumn, null>;
+    patch?: KanbanTaskPatch;
+  } | null>(null);
   const [quickTitle, setQuickTitle] = useState("");
 
-  const projectMap = new Map(projects.map((project) => [project.id, project]));
-  const memberMap = new Map(members.map((member) => [member.id, member]));
-  const taskMap = new Map(tasks.map((task) => [task.id, task]));
+  const projectMap = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects]);
+  const memberMap = useMemo(() => new Map(members.map((member) => [member.id, member])), [members]);
+  const taskMap = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
 
-  const visibleTasks = tasks.filter((task) => {
-    if (selectedProjectFilter && task.projectId !== selectedProjectFilter) return false;
-    if (memberFilter !== "all" && task.assigneeId !== memberFilter) return false;
-    return true;
-  });
+  const visibleTasks = useMemo(
+    () =>
+      tasks.filter((task) => {
+        if (selectedProjectFilter && task.projectId !== selectedProjectFilter) return false;
+        if (memberFilter !== "all" && task.assigneeId !== memberFilter) return false;
+        return true;
+      }),
+    [tasks, selectedProjectFilter, memberFilter],
+  );
 
-  function tasksInColumn(column: Exclude<TaskColumn, null>): Task[] {
+  const projectLedgerSummary = useMemo(() => {
+    const map = new Map<string, { income: number; expense: number }>();
+    for (const bill of bills) {
+      if (!bill.projectId || !bill.date.startsWith(DEMO_MONTH)) continue;
+      const entry = map.get(bill.projectId) ?? { income: 0, expense: 0 };
+      if (bill.direction === "in") entry.income += bill.amount;
+      else entry.expense += bill.amount;
+      map.set(bill.projectId, entry);
+    }
+    return map;
+  }, [bills]);
+
+  const lanes = useMemo<LaneDefinition[]>(() => {
+    if (swimlaneMode === "project") {
+      const list: LaneDefinition[] = projects.map((project) => {
+        const ledger = projectLedgerSummary.get(project.id);
+        const expense = ledger?.expense ?? 0;
+        const income = ledger?.income ?? 0;
+        const budgetPct = Math.round((expense / Math.max(1, project.monthlyBudget)) * 100);
+        const brief =
+          income > 0
+            ? `本月入 ${formatMoney(income)} · 出 ${formatMoney(expense)}`
+            : `本月支出 ${formatMoney(expense)} · 预算 ${budgetPct}%`;
+        return {
+          id: `proj:${project.id}`,
+          title: project.name,
+          dotColor: project.dotColor,
+          budgetBrief: brief,
+          patch: { projectId: project.id },
+          matches: (task) => task.projectId === project.id,
+        };
+      });
+      const hasUnassigned = visibleTasks.some(
+        (task) => task.projectId === null && resolveTaskColumn(task) !== "backlog",
+      );
+      if (hasUnassigned) {
+        list.push({
+          id: "proj:none",
+          title: "未归属项目",
+          dotColor: "var(--ff-ink-muted)",
+          patch: { projectId: null },
+          matches: (task) => task.projectId === null,
+        });
+      }
+      return list;
+    }
+
+    if (swimlaneMode === "member") {
+      return members.map((member) => ({
+        id: `member:${member.id}`,
+        title: member.name,
+        subtitle: member.role,
+        avatarText: member.short,
+        patch: { assigneeId: member.id },
+        matches: (task) => task.assigneeId === member.id,
+      }));
+    }
+
+    if (swimlaneMode === "priority") {
+      return [
+        {
+          id: "prio:high",
+          title: "高优先级",
+          dotColor: "var(--ff-accent)",
+          patch: { priority: "high" },
+          matches: (task) => task.priority === "high",
+        },
+        {
+          id: "prio:mid",
+          title: "中优先级",
+          dotColor: "var(--ff-warning)",
+          patch: { priority: "mid" },
+          matches: (task) => task.priority === "mid",
+        },
+        {
+          id: "prio:low",
+          title: "低优先级与常规",
+          dotColor: "var(--ff-ink-muted)",
+          patch: { priority: "low" },
+          matches: (task) => task.priority === "low" || task.priority === null,
+        },
+      ];
+    }
+
+    return [];
+  }, [swimlaneMode, projects, members, projectLedgerSummary, visibleTasks]);
+
+  function tasksInColumn(column: Exclude<TaskColumn, null>, lane?: LaneDefinition): Task[] {
     return visibleTasks.filter((task) => {
-      if (column === "backlog") return !task.completed && (task.column === "backlog" || task.column === null);
-      if (column === "done") return task.completed || task.column === "done";
-      return !task.completed && task.column === column;
+      if (resolveTaskColumn(task) !== column) return false;
+      if (lane) return lane.matches(task);
+      return true;
     });
   }
 
@@ -65,30 +205,45 @@ export function KanbanView({
     event.dataTransfer.effectAllowed = "move";
   }
 
-  function handleColumnDragOver(event: DragEvent<HTMLElement>, column: Exclude<TaskColumn, null>) {
+  function handleCellDragOver(event: DragEvent<HTMLElement>, laneId: string, column: Exclude<TaskColumn, null>) {
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
-    if (!dropTarget || dropTarget.column !== column || dropTarget.beforeTaskId !== null) {
-      setDropTarget({ column, beforeTaskId: null });
+    if (
+      !dropTarget ||
+      dropTarget.laneId !== laneId ||
+      dropTarget.column !== column ||
+      dropTarget.beforeTaskId !== null
+    ) {
+      setDropTarget({ laneId, column, beforeTaskId: null });
     }
   }
 
-  function handleCardDragOver(event: DragEvent<HTMLElement>, column: Exclude<TaskColumn, null>, targetTaskId: string) {
+  function handleCardDragOver(
+    event: DragEvent<HTMLElement>,
+    laneId: string,
+    column: Exclude<TaskColumn, null>,
+    targetTaskId: string,
+  ) {
     event.preventDefault();
     event.stopPropagation();
     event.dataTransfer.dropEffect = "move";
     if (draggingId === targetTaskId) return;
-    setDropTarget({ column, beforeTaskId: targetTaskId });
+    setDropTarget({ laneId, column, beforeTaskId: targetTaskId });
   }
 
-  function handleDrop(event: DragEvent<HTMLElement>, column: Exclude<TaskColumn, null>, beforeTaskId: string | null) {
+  function handleDrop(
+    event: DragEvent<HTMLElement>,
+    column: Exclude<TaskColumn, null>,
+    beforeTaskId: string | null,
+    patch?: KanbanTaskPatch,
+  ) {
     event.preventDefault();
     event.stopPropagation();
     const taskId = draggingId ?? event.dataTransfer.getData("text/plain");
     setDraggingId(null);
     setDropTarget(null);
     if (!taskId) return;
-    onMoveTask(taskId, column, beforeTaskId);
+    onMoveTask(taskId, column, beforeTaskId, patch);
   }
 
   function handleDragEnd() {
@@ -96,16 +251,17 @@ export function KanbanView({
     setDropTarget(null);
   }
 
-  async function submitQuickCreate(event: FormEvent<HTMLFormElement>, column: Exclude<TaskColumn, null>) {
+  async function submitQuickCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!addingTarget) return;
     const trimmed = quickTitle.trim();
     if (!trimmed) return;
-    await onQuickCreateTask(trimmed, column);
+    await onQuickCreateTask(trimmed, addingTarget.column, addingTarget.patch);
     setQuickTitle("");
-    setAddingColumn(null);
+    setAddingTarget(null);
   }
 
-  function renderCard(task: Task, column: Exclude<TaskColumn, null>) {
+  function renderCard(task: Task, laneId: string, column: Exclude<TaskColumn, null>, patch?: KanbanTaskPatch) {
     const extra = taskExtras[task.id];
     const project = task.projectId ? projectMap.get(task.projectId) : null;
     const member = memberMap.get(task.assigneeId) ?? members[0];
@@ -117,14 +273,15 @@ export function KanbanView({
     }).length;
     const due = formatDueBadge(task.dueDate);
     const isSelected = selectedTaskId === task.id;
-    const showLineAbove = dropTarget?.column === column && dropTarget.beforeTaskId === task.id;
+    const showLineAbove =
+      dropTarget?.laneId === laneId && dropTarget.column === column && dropTarget.beforeTaskId === task.id;
 
     return (
       <div
         key={task.id}
         className="ff-board-card-slot"
-        onDragOver={(event) => handleCardDragOver(event, column, task.id)}
-        onDrop={(event) => handleDrop(event, column, task.id)}
+        onDragOver={(event) => handleCardDragOver(event, laneId, column, task.id)}
+        onDrop={(event) => handleDrop(event, column, task.id, patch)}
       >
         {showLineAbove ? <div className="ff-drop-line" aria-hidden="true" /> : null}
         <article
@@ -186,28 +343,41 @@ export function KanbanView({
   return (
     <section className="ff-view-shell" aria-label="团队看板视图">
       <div className="ff-subbar">
-        <div className="ff-segmented" role="group" aria-label="成员筛选">
-          <button
-            type="button"
-            className={`ff-seg-btn ${memberFilter === "all" ? "is-active" : ""}`}
-            onClick={() => setMemberFilter("all")}
-          >
-            全部成员
-          </button>
-          {members.map((member) => (
+        <div className="ff-segmented" role="tablist" aria-label="看板泳道维度">
+          {SWIMLANE_TABS.map((tab) => (
             <button
-              key={member.id}
+              key={tab.id}
               type="button"
-              className={`ff-seg-btn ${memberFilter === member.id ? "is-active" : ""}`}
-              onClick={() => setMemberFilter(member.id)}
+              role="tab"
+              aria-selected={swimlaneMode === tab.id}
+              className={`ff-seg-btn ${swimlaneMode === tab.id ? "is-active" : ""}`}
+              onClick={() => setSwimlaneMode(tab.id)}
             >
-              {member.name}
+              {tab.label}
             </button>
           ))}
         </div>
 
         <div className="ff-subbar-right">
-          <span className="ff-subbar-count">拖拽卡片跨列流转</span>
+          <div className="ff-inline-filter-group" role="group" aria-label="成员筛选">
+            <button
+              type="button"
+              className={`ff-filter-chip ${memberFilter === "all" ? "is-active" : ""}`}
+              onClick={() => setMemberFilter("all")}
+            >
+              全部成员
+            </button>
+            {members.map((member) => (
+              <button
+                key={member.id}
+                type="button"
+                className={`ff-filter-chip ${memberFilter === member.id ? "is-active" : ""}`}
+                onClick={() => setMemberFilter(memberFilter === member.id ? "all" : member.id)}
+              >
+                {member.name}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -215,7 +385,7 @@ export function KanbanView({
         <aside
           className={`ff-backlog-rail ${backlogOpen ? "is-open" : ""}`}
           aria-label="待排期抽屉"
-          onDragOver={(event) => handleColumnDragOver(event, "backlog")}
+          onDragOver={(event) => handleCellDragOver(event, "backlog", "backlog")}
           onDrop={(event) => handleDrop(event, "backlog", null)}
         >
           {!backlogOpen ? (
@@ -243,7 +413,7 @@ export function KanbanView({
                     className="ff-icon-btn-xs"
                     aria-label="在待排期新建任务"
                     onClick={() => {
-                      setAddingColumn("backlog");
+                      setAddingTarget({ laneId: "backlog", column: "backlog" });
                       setQuickTitle("");
                     }}
                   >
@@ -261,8 +431,8 @@ export function KanbanView({
               </div>
 
               <div className="ff-column-body">
-                {addingColumn === "backlog" ? (
-                  <form className="ff-quick-card-form" onSubmit={(event) => void submitQuickCreate(event, "backlog")}>
+                {addingTarget?.laneId === "backlog" ? (
+                  <form className="ff-quick-card-form" onSubmit={(event) => void submitQuickCreate(event)}>
                     <input
                       className="ff-field-input"
                       aria-label="新建待排期任务"
@@ -273,8 +443,8 @@ export function KanbanView({
                     />
                   </form>
                 ) : null}
-                {backlogTasks.map((task) => renderCard(task, "backlog"))}
-                {dropTarget?.column === "backlog" && dropTarget.beforeTaskId === null ? (
+                {backlogTasks.map((task) => renderCard(task, "backlog", "backlog"))}
+                {dropTarget?.laneId === "backlog" && dropTarget.beforeTaskId === null ? (
                   <div className="ff-drop-line" aria-hidden="true" />
                 ) : null}
               </div>
@@ -282,63 +452,196 @@ export function KanbanView({
           )}
         </aside>
 
-        <div className="ff-board-columns">
-          {BOARD_COLUMNS.map((column) => {
-            const colTasks = tasksInColumn(column.id);
-            const isDropEnd = dropTarget?.column === column.id && dropTarget.beforeTaskId === null;
-            return (
-              <div
-                key={column.id}
-                data-column={column.id}
-                className={`ff-board-column ${dropTarget?.column === column.id ? "is-drag-over" : ""}`}
-                onDragOver={(event) => handleColumnDragOver(event, column.id)}
-                onDrop={(event) => handleDrop(event, column.id, null)}
-              >
-                <div className="ff-column-head">
-                  <div className="ff-column-title-group">
-                    <h3>{column.label}</h3>
-                    <span className="ff-column-count ff-mono">{colTasks.length}</span>
+        {swimlaneMode === "flat" ? (
+          <div className="ff-board-columns">
+            {BOARD_COLUMNS.map((column) => {
+              const colTasks = tasksInColumn(column.id);
+              const isDropEnd =
+                dropTarget?.laneId === "flat" && dropTarget.column === column.id && dropTarget.beforeTaskId === null;
+              return (
+                <div
+                  key={column.id}
+                  data-column={column.id}
+                  className={`ff-board-column ${dropTarget?.laneId === "flat" && dropTarget.column === column.id ? "is-drag-over" : ""}`}
+                  onDragOver={(event) => handleCellDragOver(event, "flat", column.id)}
+                  onDrop={(event) => handleDrop(event, column.id, null)}
+                >
+                  <div className="ff-column-head">
+                    <div className="ff-column-title-group">
+                      <h3>{column.label}</h3>
+                      <span className="ff-column-count ff-mono">{colTasks.length}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="ff-icon-btn-xs"
+                      aria-label={`在${column.label}新建任务`}
+                      title={`在${column.label}快速新建`}
+                      onClick={() => {
+                        setAddingTarget(
+                          addingTarget?.laneId === "flat" && addingTarget.column === column.id
+                            ? null
+                            : { laneId: "flat", column: column.id },
+                        );
+                        setQuickTitle("");
+                      }}
+                    >
+                      <Plus size={15} strokeWidth={1.5} />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className="ff-icon-btn-xs"
-                    aria-label={`在${column.label}新建任务`}
-                    title={`在${column.label}快速新建`}
-                    onClick={() => {
-                      setAddingColumn(addingColumn === column.id ? null : column.id);
-                      setQuickTitle("");
-                    }}
-                  >
-                    <Plus size={15} strokeWidth={1.5} />
-                  </button>
+
+                  <div className="ff-column-body">
+                    {addingTarget?.laneId === "flat" && addingTarget.column === column.id ? (
+                      <form className="ff-quick-card-form" onSubmit={(event) => void submitQuickCreate(event)}>
+                        <input
+                          className="ff-field-input"
+                          aria-label={`新建${column.label}任务`}
+                          value={quickTitle}
+                          onChange={(event) => setQuickTitle(event.target.value)}
+                          placeholder="输入标题后回车"
+                          autoFocus
+                        />
+                      </form>
+                    ) : null}
+
+                    {colTasks.length === 0 &&
+                    !(addingTarget?.laneId === "flat" && addingTarget.column === column.id) ? (
+                      <p className="ff-column-empty">暂无卡片</p>
+                    ) : (
+                      colTasks.map((task) => renderCard(task, "flat", column.id))
+                    )}
+
+                    {isDropEnd ? <div className="ff-drop-line" aria-hidden="true" /> : null}
+                  </div>
                 </div>
-
-                <div className="ff-column-body">
-                  {addingColumn === column.id ? (
-                    <form className="ff-quick-card-form" onSubmit={(event) => void submitQuickCreate(event, column.id)}>
-                      <input
-                        className="ff-field-input"
-                        aria-label={`新建${column.label}任务`}
-                        value={quickTitle}
-                        onChange={(event) => setQuickTitle(event.target.value)}
-                        placeholder="输入标题后回车"
-                        autoFocus
-                      />
-                    </form>
-                  ) : null}
-
-                  {colTasks.length === 0 && addingColumn !== column.id ? (
-                    <p className="ff-column-empty">暂无卡片</p>
-                  ) : (
-                    colTasks.map((task) => renderCard(task, column.id))
-                  )}
-
-                  {isDropEnd ? <div className="ff-drop-line" aria-hidden="true" /> : null}
+              );
+            })}
+          </div>
+        ) : (
+          <div className="ff-swimlane-board" aria-label="多维信息泳道看板">
+            <div className="ff-swimlane-col-headers">
+              {BOARD_COLUMNS.map((column) => (
+                <div key={column.id} className="ff-swimlane-col-header">
+                  <h3>{column.label}</h3>
+                  <span className="ff-column-count ff-mono">{tasksInColumn(column.id).length}</span>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              ))}
+            </div>
+
+            <div className="ff-swimlane-list">
+              {lanes.map((lane) => {
+                const laneBoardTasks = BOARD_COLUMNS.flatMap((col) => tasksInColumn(col.id, lane));
+                const doneCount = tasksInColumn("done", lane).length;
+                const doingCount = tasksInColumn("doing", lane).length;
+                const weekCount = tasksInColumn("week", lane).length;
+                const isCollapsed = Boolean(collapsedLanes[lane.id]);
+
+                return (
+                  <section key={lane.id} data-lane={lane.id} className="ff-swimlane">
+                    <div className="ff-swimlane-head">
+                      <button
+                        type="button"
+                        className="ff-swimlane-toggle"
+                        aria-expanded={!isCollapsed}
+                        onClick={() =>
+                          setCollapsedLanes((prev) => ({
+                            ...prev,
+                            [lane.id]: !prev[lane.id],
+                          }))
+                        }
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight size={15} strokeWidth={1.5} />
+                        ) : (
+                          <ChevronDown size={15} strokeWidth={1.5} />
+                        )}
+                        {lane.avatarText ? (
+                          <span className="ff-member-chip is-compact">{lane.avatarText}</span>
+                        ) : lane.dotColor ? (
+                          <span className="ff-project-dot" style={{ backgroundColor: lane.dotColor }} />
+                        ) : null}
+                        <span className="ff-swimlane-title">{lane.title}</span>
+                        {lane.subtitle ? <span className="ff-swimlane-sub">{lane.subtitle}</span> : null}
+                      </button>
+
+                      <div className="ff-swimlane-stats">
+                        <span className="ff-swimlane-stat ff-mono">
+                          进度 {doneCount}/{laneBoardTasks.length}
+                        </span>
+                        <span className="ff-dot-sep">·</span>
+                        <span className="ff-swimlane-stat ff-mono">
+                          {swimlaneMode === "member"
+                            ? `进行中 ${doingCount} · 本周 ${weekCount}`
+                            : `进行中 ${doingCount}`}
+                        </span>
+                        {lane.budgetBrief ? (
+                          <>
+                            <span className="ff-dot-sep">·</span>
+                            <span className="ff-swimlane-stat ff-mono">{lane.budgetBrief}</span>
+                          </>
+                        ) : null}
+                      </div>
+
+                      <button
+                        type="button"
+                        className="ff-swimlane-add-btn"
+                        aria-label={`在${lane.title}新建任务`}
+                        onClick={() => {
+                          setCollapsedLanes((prev) => ({ ...prev, [lane.id]: false }));
+                          setAddingTarget({ laneId: lane.id, column: "week", patch: lane.patch });
+                          setQuickTitle("");
+                        }}
+                      >
+                        <Plus size={14} strokeWidth={1.5} />
+                        <span>新建</span>
+                      </button>
+                    </div>
+
+                    {!isCollapsed ? (
+                      <div className="ff-swimlane-grid">
+                        {BOARD_COLUMNS.map((column) => {
+                          const cellTasks = tasksInColumn(column.id, lane);
+                          const isCellDragOver = dropTarget?.laneId === lane.id && dropTarget.column === column.id;
+                          const isDropEnd = isCellDragOver && dropTarget.beforeTaskId === null;
+                          const isAddingHere = addingTarget?.laneId === lane.id && addingTarget.column === column.id;
+
+                          return (
+                            <div
+                              key={column.id}
+                              data-column={column.id}
+                              data-lane-cell={`${lane.id}:${column.id}`}
+                              className={`ff-swimlane-cell ${isCellDragOver ? "is-drag-over" : ""}`}
+                              onDragOver={(event) => handleCellDragOver(event, lane.id, column.id)}
+                              onDrop={(event) => handleDrop(event, column.id, null, lane.patch)}
+                            >
+                              {isAddingHere ? (
+                                <form
+                                  className="ff-quick-card-form"
+                                  onSubmit={(event) => void submitQuickCreate(event)}
+                                >
+                                  <input
+                                    className="ff-field-input"
+                                    aria-label={`在${lane.title}新建任务`}
+                                    value={quickTitle}
+                                    onChange={(event) => setQuickTitle(event.target.value)}
+                                    placeholder="输入标题后回车"
+                                    autoFocus
+                                  />
+                                </form>
+                              ) : null}
+
+                              {cellTasks.map((task) => renderCard(task, lane.id, column.id, lane.patch))}
+                              {isDropEnd ? <div className="ff-drop-line" aria-hidden="true" /> : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </section>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );

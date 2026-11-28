@@ -34,7 +34,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { ContextInspector } from "./components/ContextInspector";
 import { Dock } from "./components/Dock";
 import { DockWindow } from "./components/DockWindow";
-import { KanbanView } from "./components/KanbanView";
+import { KanbanView, type KanbanTaskPatch } from "./components/KanbanView";
 import { KeycapBar } from "./components/KeycapBar";
 import { LedgerView } from "./components/LedgerView";
 import { NotesView } from "./components/NotesView";
@@ -590,11 +590,19 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     await enqueueChange("task", updated);
   }
 
-  async function moveTask(taskId: string, column: Exclude<TaskColumn, null>, beforeTaskId?: string | null) {
+  async function moveTask(
+    taskId: string,
+    column: Exclude<TaskColumn, null>,
+    beforeTaskId?: string | null,
+    patch?: KanbanTaskPatch,
+  ) {
     const target = tasks.find((item) => item.id === taskId);
     if (!target) return;
     const updated: Task = {
       ...target,
+      projectId: patch && "projectId" in patch ? (patch.projectId ?? null) : target.projectId,
+      assigneeId: patch?.assigneeId ?? target.assigneeId,
+      priority: patch && "priority" in patch ? (patch.priority ?? null) : target.priority,
       column,
       completed: column === "done",
       updatedAt: new Date().toISOString(),
@@ -616,12 +624,13 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     await enqueueChange("task", updated);
   }
 
-  async function quickCreateColumnTask(title: string, column: Exclude<TaskColumn, null>) {
+  async function quickCreateColumnTask(title: string, column: Exclude<TaskColumn, null>, patch?: KanbanTaskPatch) {
     const task = await createTask(
       {
         title,
-        assigneeId: "me",
-        projectId: selectedProjectFilter,
+        assigneeId: patch?.assigneeId ?? "me",
+        projectId: patch && "projectId" in patch ? (patch.projectId ?? null) : selectedProjectFilter,
+        priority: patch?.priority ?? null,
         column,
         dueDate: column === "week" ? DEMO_TODAY : null,
       },
@@ -1027,6 +1036,11 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
             parsed={parsedCapture}
             error={captureError}
             captureToast={captureToast}
+            onSelectView={(nextView) => {
+              setView(nextView);
+              setPanelOpen(true);
+              setSelection(null);
+            }}
             onChange={(next) => {
               setCaptureText(next);
               setCaptureOverride("auto");
@@ -1104,6 +1118,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               {view === "board" ? (
                 <KanbanView
                   tasks={tasks}
+                  bills={bills}
                   taskExtras={meta.taskExtras}
                   projects={meta.projects}
                   members={meta.members}
@@ -1114,7 +1129,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                       prev?.type === "task" && prev.id === taskId ? null : { type: "task", id: taskId },
                     )
                   }
-                  onMoveTask={(taskId, column, beforeTaskId) => void moveTask(taskId, column, beforeTaskId)}
+                  onMoveTask={(taskId, column, beforeTaskId, patch) =>
+                    void moveTask(taskId, column, beforeTaskId, patch)
+                  }
                   onQuickCreateTask={quickCreateColumnTask}
                 />
               ) : null}

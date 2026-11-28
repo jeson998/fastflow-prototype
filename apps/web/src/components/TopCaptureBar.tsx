@@ -31,6 +31,7 @@ interface TopCaptureBarProps {
   parsed: CaptureResult | null;
   error: string;
   captureToast: string;
+  onSelectView: (view: WorkspaceView) => void;
   onChange: (value: string) => void;
   onOverrideChange: (kind: CaptureOverride) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
@@ -41,12 +42,12 @@ interface TopCaptureBarProps {
   onCollapsePanel: () => void;
 }
 
-const VIEW_TITLES: Record<WorkspaceView, string> = {
-  tasks: "待办",
-  board: "看板",
-  ledger: "账本",
-  notes: "闪念",
-};
+const VIEW_TABS: readonly { id: WorkspaceView; label: string }[] = [
+  { id: "tasks", label: "待办" },
+  { id: "board", label: "看板" },
+  { id: "notes", label: "闪念" },
+  { id: "ledger", label: "账本" },
+];
 
 const PRIORITY_LABEL: Record<string, string> = {
   high: "高优",
@@ -66,6 +67,7 @@ export function TopCaptureBar({
   parsed,
   error,
   captureToast,
+  onSelectView,
   onChange,
   onOverrideChange,
   onSubmit,
@@ -97,15 +99,22 @@ export function TopCaptureBar({
   return (
     <header className="ff-topbar-wrap">
       <div className={`ff-topbar ${isNativePanel ? "is-draggable" : ""}`} onMouseDown={handleTopbarMouseDown}>
-        <div className="ff-topbar-title-group">
-          <h1 className="ff-view-title">{VIEW_TITLES[activeView]}</h1>
-          {captureToast ? (
-            <span className="ff-capture-toast" role="status">
-              <span className="ff-flow-rule-inline" aria-hidden="true" />
-              {captureToast}
-            </span>
-          ) : null}
-        </div>
+        <nav className="ff-topbar-nav" aria-label="主视图切换">
+          {VIEW_TABS.map((tab) => {
+            const active = activeView === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                className={`ff-topbar-tab ${active ? "is-active" : ""}`}
+                aria-current={active ? "page" : undefined}
+                onClick={() => onSelectView(tab.id)}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </nav>
 
         <form className="ff-capture-form" onSubmit={onSubmit}>
           <div className="ff-capture-input-shell">
@@ -129,6 +138,13 @@ export function TopCaptureBar({
             )}
           </div>
         </form>
+
+        {captureToast ? (
+          <span className="ff-capture-toast" role="status">
+            <span className="ff-flow-rule-inline" aria-hidden="true" />
+            {captureToast}
+          </span>
+        ) : null}
 
         <div className="ff-topbar-actions">
           <button

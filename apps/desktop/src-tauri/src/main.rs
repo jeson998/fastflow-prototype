@@ -127,6 +127,35 @@ fn save_workspace_state(payload: String, state: State<'_, AppState>) -> Result<(
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+fn disable_window_rounding(window: &WebviewWindow) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            dw_attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_DONOTROUND: u32 = 1;
+    if let Ok(hwnd) = window.hwnd() {
+        let preference = DWMWCP_DONOTROUND;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0 as isize,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&preference as *const u32).cast::<std::ffi::c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn disable_window_rounding(_window: &WebviewWindow) {}
+
 fn broadcast_state(app: &AppHandle) {
     let payload = app.state::<ShellState>().snapshot();
     let _ = app.emit_to("dock", "panel-state-changed", payload.clone());
@@ -396,6 +425,7 @@ fn panel_set_blur_lock(shell: State<'_, ShellState>, locked: bool) {
 
 #[tauri::command]
 fn dock_select_view(app: AppHandle, view: String) -> Result<(), String> {
+    let normalized_view = if view == "kanban" { "board".to_string() } else { view };
     let shell = app.state::<ShellState>();
     arm_summon_guard(&shell, 420);
     let current_view = shell.view.lock().unwrap().clone();
@@ -405,19 +435,19 @@ fn dock_select_view(app: AppHandle, view: String) -> Result<(), String> {
             .and_then(|win| win.is_visible().ok())
             .unwrap_or(false);
 
-    if visible && current_view == view {
+    if visible && current_view == normalized_view {
         hide_main_panel(&app);
         return Ok(());
     }
 
-    *shell.view.lock().unwrap() = view.clone();
-    let target_group = if view == "board" { "kanban" } else { "workspace" };
+    *shell.view.lock().unwrap() = normalized_view.clone();
+    let target_group = if normalized_view == "board" { "kanban" } else { "workspace" };
     let _ = apply_size_group_inner(&app, target_group, false);
     show_main_panel(&app);
     let _ = app.emit_to(
         "main",
         "fastflow://panel-command",
-        serde_json::json!({ "kind": "select-view", "view": view }),
+        serde_json::json!({ "kind": "select-view", "view": normalized_view }),
     );
     Ok(())
 }
@@ -632,6 +662,7 @@ fn main() {
             app.manage(AppState { database_path });
 
             if let Some(dock) = app.get_webview_window("dock") {
+                disable_window_rounding(&dock);
                 restore_dock_position(&dock, &app_data_dir);
                 let handle = app.handle().clone();
                 let dir = app_data_dir.clone();
@@ -667,6 +698,7 @@ fn main() {
 
             // Show both Dock and Main Panel on startup so the user immediately sees the native app
             if let Some(workspace) = app.get_webview_window("main") {
+                disable_window_rounding(&workspace);
                 let shell_state = app.state::<ShellState>();
                 if let Some(dock) = app.get_webview_window("dock") {
                     let scale = target_monitor_for(&workspace, Some(&dock))

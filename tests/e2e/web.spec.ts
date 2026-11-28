@@ -9,9 +9,9 @@ test("creates, completes, and views a task in kanban", async ({ page }) => {
   await expect(page.getByText("E2E task", { exact: true })).toBeVisible();
   await page.getByLabel("完成 E2E task").click();
 
-  await page.getByRole("button", { name: "看板", exact: true }).click();
+  await page.locator(".ff-topbar-nav").getByRole("button", { name: "看板", exact: true }).click();
   await expect(page.getByRole("heading", { name: "已完成" })).toBeVisible();
-  await expect(page.locator('[data-column="done"]').getByText("E2E task", { exact: true })).toBeVisible();
+  await expect(page.locator('[data-column="done"]').getByText("E2E task", { exact: true }).first()).toBeVisible();
 });
 
 test("parses month-number task without misclassifying as bill and captures real bill accurately", async ({ page }) => {
@@ -27,12 +27,12 @@ test("parses month-number task without misclassifying as bill and captures real 
   await expect(page.getByRole("region", { name: "捕获解析预览" })).toContainText("−¥48.50");
   await captureInput.press("Enter");
 
-  await page.getByRole("button", { name: "账本", exact: true }).click();
+  await page.locator(".ff-topbar-nav").getByRole("button", { name: "账本", exact: true }).click();
   await expect(page.getByText("午饭", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("−¥48.50").first()).toBeVisible();
 });
 
-test("supports dual-host, dual-theme, desktop hide/summon, kanban drag-and-drop, and ledger reimbursement flow", async ({
+test("supports dual-host, dual-theme, desktop hide/summon, kanban swimlanes drag-and-drop, and ledger reimbursement flow", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -64,15 +64,29 @@ test("supports dual-host, dual-theme, desktop hide/summon, kanban drag-and-drop,
   await page.getByLabel("切换宿主形态").click();
   await expect(page.locator(".ff-stage")).toHaveAttribute("data-host", "desktop-panel");
 
-  // Kanban drag-and-drop card across columns
-  await page.getByRole("button", { name: "看板", exact: true }).click();
+  // Kanban opens via prominent topbar tab in Project Swimlanes by default
+  await page.locator(".ff-topbar-nav").getByRole("button", { name: "看板", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "项目泳道" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('[data-lane="proj:p-core"]')).toBeVisible();
+  await expect(page.locator('[data-lane="proj:p-brand"]')).toBeVisible();
+  await expect(page.locator('[data-lane="proj:p-core"]')).toContainText("本月支出");
+
+  // Cross-column AND cross-lane drag-and-drop: move task-4 (brand/week) -> core/doing
   const sourceCard = page.locator('[data-task-id="task-4"]');
-  const targetColumn = page.locator('[data-column="doing"]');
-  await sourceCard.dragTo(targetColumn);
-  await expect(targetColumn.locator('[data-task-id="task-4"]')).toBeVisible();
+  const targetCell = page.locator('[data-lane-cell="proj:p-core:doing"]');
+  await sourceCard.dragTo(targetCell);
+  await expect(targetCell.locator('[data-task-id="task-4"]')).toBeVisible();
+
+  // Switch between Member Swimlanes, Priority Swimlanes, and Flat Columns
+  await page.getByRole("tab", { name: "成员泳道" }).click();
+  await expect(page.locator('[data-lane="member:me"]')).toBeVisible();
+  await page.getByRole("tab", { name: "优先级泳道" }).click();
+  await expect(page.locator('[data-lane="prio:high"]')).toBeVisible();
+  await page.getByRole("tab", { name: "平铺列" }).click();
+  await expect(page.locator('.ff-board-column[data-column="doing"]')).toBeVisible();
 
   // Ledger 3-scope switch and reimbursement status advancement
-  await page.getByRole("button", { name: "账本", exact: true }).click();
+  await page.locator(".ff-topbar-nav").getByRole("button", { name: "账本", exact: true }).click();
   await expect(page.getByText("待报销与审批队列")).toBeVisible();
   await page.getByRole("tab", { name: "个人账" }).click();
   await expect(page.getByText("个人账 · 林致远")).toBeVisible();
@@ -86,14 +100,14 @@ test("supports dual-host, dual-theme, desktop hide/summon, kanban drag-and-drop,
   await expect(page.getByRole("button", { name: "确认打款" }).first()).toBeVisible();
 
   // Notes conversion with clickable provenance link
-  await page.getByRole("button", { name: "闪念", exact: true }).click();
+  await page.locator(".ff-topbar-nav").getByRole("button", { name: "闪念", exact: true }).click();
   const convertButtons = page.getByRole("button", { name: "转为待办" });
   await convertButtons.last().click();
   await expect(page.getByRole("status")).toContainText("闪念已流转为待办");
 
   // 940x640 viewport chrome budget check (>= 80% real content area)
   await page.setViewportSize({ width: 940, height: 640 });
-  await page.getByRole("button", { name: "待办", exact: true }).click();
+  await page.locator(".ff-topbar-nav").getByRole("button", { name: "待办", exact: true }).click();
   const metrics = await page.evaluate(() => {
     const panel = document.querySelector(".ff-work-panel")?.getBoundingClientRect();
     const scroll = document.querySelector(".ff-view-scroll")?.getBoundingClientRect();
@@ -147,10 +161,10 @@ test("supports dual-host, dual-theme, desktop hide/summon, kanban drag-and-drop,
   expect(errors).toEqual([]);
 });
 
-test("follows OS prefers-color-scheme: dark by default and validates native dock & panel craft geometry", async ({
+test("follows OS prefers-color-scheme: dark by default and validates 90-degree native geometry & swimlanes", async ({
   browser,
 }) => {
-  // 1. OS Dark Mode -> both Dock (92x460) and Panel (940x640) default to Warm Graphite (dark)
+  // 1. OS Dark Mode -> Dock (92x460) defaults to Warm Graphite (dark) with unclipped margins & crisp corners
   const dockContext = await browser.newContext({
     viewport: { width: 92, height: 460 },
     colorScheme: "dark",
@@ -162,10 +176,13 @@ test("follows OS prefers-color-scheme: dark by default and validates native dock
   const dockGeo = await dockPage.evaluate(() => {
     const htmlBg = getComputedStyle(document.documentElement).backgroundColor;
     const bodyBg = getComputedStyle(document.body).backgroundColor;
-    const rect = document.querySelector(".ff-dock")?.getBoundingClientRect();
+    const dockEl = document.querySelector(".ff-dock");
+    const rect = dockEl?.getBoundingClientRect();
+    const radius = dockEl ? getComputedStyle(dockEl).borderRadius : "";
     return {
       htmlBg,
       bodyBg,
+      radius,
       leftMargin: rect ? Math.round(rect.left) : 0,
       rightMargin: rect ? Math.round(window.innerWidth - rect.right) : 0,
       dockWidth: rect ? Math.round(rect.width) : 0,
@@ -176,9 +193,10 @@ test("follows OS prefers-color-scheme: dark by default and validates native dock
   expect(dockGeo.dockWidth).toBe(52);
   expect(dockGeo.leftMargin).toBeGreaterThanOrEqual(20);
   expect(dockGeo.rightMargin).toBeGreaterThanOrEqual(20);
+  expect(dockGeo.radius).toBe("4px");
   await dockContext.close();
 
-  // 2. Native Panel (940x640) under Dark OS: 8 resize handles, in-app date picker (no native date input), 36px ledger subbar
+  // 2. Native Panel (940x640) under Dark OS: 0px outer border-radius, 8 resize handles, prominent Kanban tab + swimlanes, 36px ledger subbar
   const panelContext = await browser.newContext({
     viewport: { width: 940, height: 640 },
     colorScheme: "dark",
@@ -189,7 +207,16 @@ test("follows OS prefers-color-scheme: dark by default and validates native dock
   await expect(panelPage.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(panelPage.locator(".ff-resize-handle")).toHaveCount(8);
 
-  // Open task inspector & test in-app DatePickerPopover (zero native <input type="date">)
+  const panelRadius = await panelPage.locator(".ff-work-panel").evaluate((el) => getComputedStyle(el).borderRadius);
+  expect(panelRadius).toBe("0px");
+
+  // Open Kanban directly from prominent TopBar tab and verify default Project Swimlanes
+  await panelPage.locator(".ff-topbar-nav").getByRole("button", { name: "看板", exact: true }).click();
+  await expect(panelPage.getByRole("tab", { name: "项目泳道" })).toHaveAttribute("aria-selected", "true");
+  await expect(panelPage.locator('[data-lane="proj:p-core"]')).toBeVisible();
+
+  // Switch back to Tasks & test in-app DatePickerPopover
+  await panelPage.locator(".ff-topbar-nav").getByRole("button", { name: "待办", exact: true }).click();
   await panelPage.locator(".ff-task-row").first().click();
   await expect(panelPage.locator('input[type="date"]')).toHaveCount(0);
   await panelPage.getByLabel("截止日期", { exact: true }).click();
@@ -198,9 +225,8 @@ test("follows OS prefers-color-scheme: dark by default and validates native dock
   await expect(panelPage.getByRole("dialog", { name: "选择截止日期" })).toBeHidden();
   await panelPage.keyboard.press("Escape");
 
-  // Switch to Ledger via Ctrl+K and verify single-line 36px subbar even on 项目账
-  await panelPage.keyboard.press("Control+k");
-  await panelPage.getByText("前往三层财务账本").click();
+  // Switch to Ledger via TopBar tab and verify single-line 36px subbar even on 项目账
+  await panelPage.locator(".ff-topbar-nav").getByRole("button", { name: "账本", exact: true }).click();
   const teamSubbarH = await panelPage
     .locator(".ff-ledger-subbar")
     .evaluate((el) => Math.round(el.getBoundingClientRect().height));

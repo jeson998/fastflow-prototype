@@ -168,7 +168,7 @@ textarea:focus-visible {
 .ff-dock.is-floating {
   width: 52px;
   padding: 6px;
-  border-radius: var(--ff-radius-pill);
+  border-radius: var(--ff-radius-xs);
   background-color: var(--ff-bg-surface);
   border: 1px solid var(--ff-border-strong);
   box-shadow: var(--ff-shadow-panel);
@@ -241,9 +241,9 @@ textarea:focus-visible {
 }
 
 .ff-dock-capture-btn {
-  width: 40px;
-  height: 40px;
-  border-radius: var(--ff-radius-pill);
+  width: 36px;
+  height: 36px;
+  border-radius: var(--ff-radius-xs);
   background-color: var(--ff-cta-bg);
   color: var(--ff-cta-ink);
   display: inline-flex;
@@ -521,7 +521,7 @@ textarea:focus-visible {
 .ff-stage.is-desktop-stage .ff-work-panel {
   width: min(940px, calc(100vw - 92px));
   height: min(640px, calc(100vh - 32px));
-  border-radius: var(--ff-radius-lg);
+  border-radius: 0;
   border: 1px solid var(--ff-border-strong);
   box-shadow: var(--ff-shadow-panel);
 }
@@ -3049,6 +3049,207 @@ html[data-window="panel"] #root {
   .ff-scope-caption {
     display: none;
   }
+}
+
+/* =========================================================
+   TopBar Prominent Navigation Tabs (待办 / 看板 / 闪念 / 账本)
+   ========================================================= */
+
+.ff-topbar-nav {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 100%;
+  flex-shrink: 0;
+}
+
+.ff-topbar-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ff-ink-secondary);
+  white-space: nowrap;
+}
+
+.ff-topbar-tab:hover {
+  color: var(--ff-ink-primary);
+}
+
+.ff-topbar-tab.is-active {
+  color: var(--ff-ink-primary);
+}
+
+.ff-topbar-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  background-color: var(--ff-accent);
+}
+
+/* =========================================================
+   Multi-Dimensional Kanban Swimlanes (Project / Member / Priority)
+   ========================================================= */
+
+.ff-swimlane-board {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--ff-border-subtle);
+  border-radius: var(--ff-radius-sm);
+  background-color: var(--ff-bg-surface);
+}
+
+.ff-swimlane-col-headers {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(200px, 1fr));
+  background-color: var(--ff-bg-rail);
+  border-bottom: 1px solid var(--ff-border-strong);
+  min-width: 800px;
+}
+
+.ff-swimlane-col-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  padding: 0 12px;
+  border-left: 1px solid var(--ff-border-subtle);
+}
+
+.ff-swimlane-col-header:first-child {
+  border-left: 0;
+}
+
+.ff-swimlane-col-header h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ff-ink-primary);
+}
+
+.ff-swimlane-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 800px;
+}
+
+.ff-swimlane {
+  border-bottom: 1px solid var(--ff-border-strong);
+}
+
+.ff-swimlane:last-child {
+  border-bottom: 0;
+}
+
+.ff-swimlane-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 36px;
+  padding: 0 12px;
+  background-color: var(--ff-bg-canvas);
+  border-bottom: 1px solid var(--ff-border-subtle);
+}
+
+.ff-swimlane-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 4px;
+  border-radius: var(--ff-radius-xs);
+  color: var(--ff-ink-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.ff-swimlane-toggle:hover {
+  background-color: var(--ff-bg-raised);
+}
+
+.ff-swimlane-title {
+  color: var(--ff-ink-primary);
+  white-space: nowrap;
+}
+
+.ff-swimlane-sub {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ff-ink-muted);
+}
+
+.ff-swimlane-stats {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  color: var(--ff-ink-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ff-swimlane-stat {
+  white-space: nowrap;
+}
+
+.ff-swimlane-add-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--ff-radius-xs);
+  border: 1px solid var(--ff-border-subtle);
+  background-color: var(--ff-bg-surface);
+  color: var(--ff-ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.ff-swimlane-add-btn:hover {
+  border-color: var(--ff-border-strong);
+  color: var(--ff-ink-primary);
+}
+
+.ff-swimlane-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(200px, 1fr));
+  background-color: var(--ff-bg-surface);
+}
+
+.ff-swimlane-cell {
+  min-height: 84px;
+  padding: 8px;
+  border-left: 1px solid var(--ff-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: background-color var(--ff-duration-fast) var(--ff-ease);
+}
+
+.ff-swimlane-cell:first-child {
+  border-left: 0;
+}
+
+.ff-swimlane-cell.is-drag-over {
+  background-color: var(--ff-accent-soft);
 }
 
 @media (prefers-reduced-motion: reduce) {
