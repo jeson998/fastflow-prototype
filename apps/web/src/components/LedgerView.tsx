@@ -2,6 +2,7 @@ import type { Bill } from "@fastflow/domain";
 import {
   ArrowDownLeft,
   Building2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   GitBranch,
@@ -11,7 +12,7 @@ import {
   Utensils,
   Wrench,
 } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   REIMBURSEMENT_LABELS,
   REIMBURSEMENT_NEXT,
@@ -90,6 +91,20 @@ export function LedgerView({
   onSelectBill,
   onAdvanceReimbursement,
 }: LedgerViewProps) {
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const projectMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!projectMenuOpen) return;
+    function handleOutside(event: MouseEvent) {
+      if (projectMenuRef.current && !projectMenuRef.current.contains(event.target as Node)) {
+        setProjectMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [projectMenuOpen]);
+
   const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   const memberMap = useMemo(() => new Map(members.map((m) => [m.id, m])), [members]);
 
@@ -232,18 +247,40 @@ export function LedgerView({
           </div>
 
           {scope === "project" ? (
-            <div className="ff-project-pills" role="group" aria-label="选择账本项目">
-              {projects.map((project) => (
-                <button
-                  key={project.id}
-                  type="button"
-                  className={`ff-filter-chip ${scopeProjectId === project.id ? "is-active" : ""}`}
-                  onClick={() => onScopeProjectChange(project.id)}
-                >
-                  <span className="ff-project-dot" style={{ backgroundColor: project.dotColor }} />
-                  <span>{project.name}</span>
-                </button>
-              ))}
+            <div className="ff-project-dropdown" ref={projectMenuRef}>
+              <button
+                type="button"
+                className="ff-filter-chip is-active"
+                aria-label="切换账本项目"
+                aria-expanded={projectMenuOpen}
+                onClick={() => setProjectMenuOpen((prev) => !prev)}
+              >
+                <span
+                  className="ff-project-dot"
+                  style={{ backgroundColor: activeProject?.dotColor ?? "var(--ff-accent)" }}
+                />
+                <span>{activeProject?.name ?? "项目"}</span>
+                <ChevronDown size={13} strokeWidth={1.5} />
+              </button>
+              {projectMenuOpen ? (
+                <div className="ff-project-dropdown-menu" role="menu" aria-label="选择账本项目">
+                  {projects.map((project) => (
+                    <button
+                      key={project.id}
+                      type="button"
+                      role="menuitem"
+                      className={`ff-project-dropdown-item ${scopeProjectId === project.id ? "is-active" : ""}`}
+                      onClick={() => {
+                        onScopeProjectChange(project.id);
+                        setProjectMenuOpen(false);
+                      }}
+                    >
+                      <span className="ff-project-dot" style={{ backgroundColor: project.dotColor }} />
+                      <span>{project.name}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
           ) : null}
 

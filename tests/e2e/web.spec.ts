@@ -106,7 +106,7 @@ test("supports dual-host, dual-theme, desktop hide/summon, kanban drag-and-drop,
   expect(metrics.panelHeight).toBeGreaterThanOrEqual(630);
   expect(metrics.ratio).toBeGreaterThanOrEqual(0.8);
 
-  // Unslop redline DOM audit across views & themes
+  // Unslop redline DOM audit
   const audit = await page.evaluate(() => {
     const violations: string[] = [];
     const elements = document.querySelectorAll<HTMLElement>("body *");
@@ -145,4 +145,72 @@ test("supports dual-host, dual-theme, desktop hide/summon, kanban drag-and-drop,
   expect(audit.selectCount).toBe(0);
   expect(audit.hasSparkle).toBe(false);
   expect(errors).toEqual([]);
+});
+
+test("follows OS prefers-color-scheme: dark by default and validates native dock & panel craft geometry", async ({
+  browser,
+}) => {
+  // 1. OS Dark Mode -> both Dock (92x460) and Panel (940x640) default to Warm Graphite (dark)
+  const dockContext = await browser.newContext({
+    viewport: { width: 92, height: 460 },
+    colorScheme: "dark",
+  });
+  const dockPage = await dockContext.newPage();
+  await dockPage.goto("/?window=dock");
+  await expect(dockPage.locator("html")).toHaveAttribute("data-window", "dock");
+  await expect(dockPage.locator("html")).toHaveAttribute("data-theme", "dark");
+  const dockGeo = await dockPage.evaluate(() => {
+    const htmlBg = getComputedStyle(document.documentElement).backgroundColor;
+    const bodyBg = getComputedStyle(document.body).backgroundColor;
+    const rect = document.querySelector(".ff-dock")?.getBoundingClientRect();
+    return {
+      htmlBg,
+      bodyBg,
+      leftMargin: rect ? Math.round(rect.left) : 0,
+      rightMargin: rect ? Math.round(window.innerWidth - rect.right) : 0,
+      dockWidth: rect ? Math.round(rect.width) : 0,
+    };
+  });
+  expect(dockGeo.htmlBg).toBe("rgba(0, 0, 0, 0)");
+  expect(dockGeo.bodyBg).toBe("rgba(0, 0, 0, 0)");
+  expect(dockGeo.dockWidth).toBe(52);
+  expect(dockGeo.leftMargin).toBeGreaterThanOrEqual(20);
+  expect(dockGeo.rightMargin).toBeGreaterThanOrEqual(20);
+  await dockContext.close();
+
+  // 2. Native Panel (940x640) under Dark OS: 8 resize handles, in-app date picker (no native date input), 36px ledger subbar
+  const panelContext = await browser.newContext({
+    viewport: { width: 940, height: 640 },
+    colorScheme: "dark",
+  });
+  const panelPage = await panelContext.newPage();
+  await panelPage.goto("/?window=panel");
+  await expect(panelPage.locator("html")).toHaveAttribute("data-window", "panel");
+  await expect(panelPage.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(panelPage.locator(".ff-resize-handle")).toHaveCount(8);
+
+  // Open task inspector & test in-app DatePickerPopover (zero native <input type="date">)
+  await panelPage.locator(".ff-task-row").first().click();
+  await expect(panelPage.locator('input[type="date"]')).toHaveCount(0);
+  await panelPage.getByLabel("截止日期", { exact: true }).click();
+  await expect(panelPage.getByRole("dialog", { name: "选择截止日期" })).toBeVisible();
+  await panelPage.getByRole("button", { name: "明天" }).click();
+  await expect(panelPage.getByRole("dialog", { name: "选择截止日期" })).toBeHidden();
+  await panelPage.keyboard.press("Escape");
+
+  // Switch to Ledger via Ctrl+K and verify single-line 36px subbar even on 项目账
+  await panelPage.keyboard.press("Control+k");
+  await panelPage.getByText("前往三层财务账本").click();
+  const teamSubbarH = await panelPage
+    .locator(".ff-ledger-subbar")
+    .evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  expect(teamSubbarH).toBe(36);
+  await panelPage.getByRole("tab", { name: "项目账" }).click();
+  const projectSubbarH = await panelPage
+    .locator(".ff-ledger-subbar")
+    .evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  expect(projectSubbarH).toBe(36);
+  await panelPage.getByLabel("切换账本项目").click();
+  await expect(panelPage.getByRole("menu", { name: "选择账本项目" })).toBeVisible();
+  await panelContext.close();
 });

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -7,6 +7,30 @@
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <title>快流 FastFlow</title>
+    <style>
+      html[data-window="dock"],
+      html[data-window="dock"] body,
+      html[data-window="dock"] #root {
+        background: transparent !important;
+        overflow: hidden;
+      }
+    </style>
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var win = params.get("window");
+        if (win === "dock" || win === "panel") {
+          document.documentElement.dataset.window = win;
+        }
+        var forced = params.get("theme");
+        var saved = window.localStorage.getItem("fastflow.theme.v1");
+        var pref =
+          forced === "light" || forced === "dark" ? forced : saved === "light" || saved === "dark" ? saved : "system";
+        var prefersDark =
+          typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.dataset.theme = pref === "system" ? (prefersDark ? "dark" : "light") : pref;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

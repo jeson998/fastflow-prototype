@@ -14,6 +14,7 @@ import {
   type WorkspaceProject,
 } from "../types/workspace";
 import { formatSignedMoney } from "../utils/format";
+import { DatePickerPopover } from "./DatePickerPopover";
 
 interface ContextInspectorProps {
   selection: InspectorSelection;
@@ -192,12 +193,9 @@ export function ContextInspector({
 
             <div className="ff-inspector-section">
               <span className="ff-inspector-label">截止排期</span>
-              <input
-                type="date"
-                className="ff-field-input ff-mono"
-                aria-label="截止日期"
-                value={task.dueDate ?? ""}
-                onChange={(event) => onUpdateTask({ ...task, dueDate: event.target.value || null })}
+              <DatePickerPopover
+                value={task.dueDate}
+                onChange={(nextDate) => onUpdateTask({ ...task, dueDate: nextDate })}
               />
             </div>
           </div>

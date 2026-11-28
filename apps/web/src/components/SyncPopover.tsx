@@ -22,6 +22,8 @@ interface SyncPopoverProps {
   onExport: () => void;
   onImport: (file: File | undefined) => void;
   onResetDemo: () => void;
+  onBeforeFileDialog?: () => void;
+  onAfterFileDialog?: () => void;
 }
 
 export function SyncPopover({
@@ -44,6 +46,8 @@ export function SyncPopover({
   onExport,
   onImport,
   onResetDemo,
+  onBeforeFileDialog,
+  onAfterFileDialog,
 }: SyncPopoverProps) {
   if (!open) return null;
 
@@ -134,7 +138,16 @@ export function SyncPopover({
               <Download size={16} strokeWidth={1.5} />
               <span>导出 JSON</span>
             </button>
-            <button type="button" className="ff-btn-secondary" onClick={() => fileInputRef.current?.click()}>
+            <button
+              type="button"
+              className="ff-btn-secondary"
+              onClick={() => {
+                onBeforeFileDialog?.();
+                const release = () => onAfterFileDialog?.();
+                window.addEventListener("focus", release, { once: true });
+                fileInputRef.current?.click();
+              }}
+            >
               <Upload size={16} strokeWidth={1.5} />
               <span>导入 JSON</span>
             </button>
@@ -143,7 +156,10 @@ export function SyncPopover({
               type="file"
               accept="application/json"
               hidden
-              onChange={(event) => onImport(event.target.files?.[0])}
+              onChange={(event) => {
+                onImport(event.target.files?.[0]);
+                onAfterFileDialog?.();
+              }}
             />
           </div>
           <button type="button" className="ff-btn-ghost ff-reset-demo-btn" onClick={onResetDemo}>

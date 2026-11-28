@@ -2,12 +2,17 @@ import type { ThemeMode } from "@fastflow/ui";
 import type { WorkspaceView } from "../types/workspace";
 
 export type DesktopWindowRole = "dock" | "panel" | "browser";
+export type ThemePreference = "system" | ThemeMode;
+
+export type ResizeDirection =
+  "North" | "South" | "East" | "West" | "NorthEast" | "NorthWest" | "SouthEast" | "SouthWest";
 
 export interface NativePanelState {
   view: WorkspaceView;
-  theme: ThemeMode;
+  theme: ThemePreference;
   panelVisible: boolean;
   pinned: boolean;
+  syncConnected: boolean;
 }
 
 export type NativePanelCommand =
@@ -21,12 +26,20 @@ interface TauriEvent<T> {
   payload: T;
 }
 
+interface GlobalTauriWindow {
+  startDragging?: () => Promise<void>;
+  startResizeDragging?: (direction: ResizeDirection) => Promise<void>;
+}
+
 interface GlobalTauriApi {
   core?: {
     invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
   };
   event?: {
     listen: <T = unknown>(event: string, handler: (event: TauriEvent<T>) => void) => Promise<() => void>;
+  };
+  window?: {
+    getCurrentWindow?: () => GlobalTauriWindow;
   };
 }
 
@@ -48,14 +61,51 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && Boolean(window.__TAURI__?.core?.invoke);
 }
 
+export function getSystemTheme(): ThemeMode {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return "light";
+}
+
+export function resolveTheme(pref: ThemePreference): ThemeMode {
+  return pref === "system" ? getSystemTheme() : pref;
+}
+
 async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T | null> {
   const invoke = typeof window !== "undefined" ? window.__TAURI__?.core?.invoke : undefined;
   if (!invoke) return null;
   return invoke<T>(cmd, args);
 }
 
+export function startWindowDragging(): void {
+  try {
+    void window.__TAURI__?.window
+      ?.getCurrentWindow?.()
+      ?.startDragging?.()
+      ?.catch?.(() => {});
+  } catch {
+    /* Non-Tauri runtime */
+  }
+}
+
+export function startWindowResizeDragging(direction: ResizeDirection): void {
+  try {
+    void window.__TAURI__?.window
+      ?.getCurrentWindow?.()
+      ?.startResizeDragging?.(direction)
+      ?.catch?.(() => {});
+  } catch {
+    /* Non-Tauri runtime */
+  }
+}
+
 export function getPanelState(): Promise<NativePanelState | null> {
   return invokeTauri<NativePanelState>("get_panel_state");
+}
+
+export function dockHoldBlurGuard(): Promise<unknown> {
+  return invokeTauri("dock_hold_blur_guard");
 }
 
 export function dockSelectView(view: WorkspaceView): Promise<unknown> {
@@ -70,8 +120,8 @@ export function dockOpenSearch(): Promise<unknown> {
   return invokeTauri("dock_open_search");
 }
 
-export function dockToggleTheme(): Promise<ThemeMode | null> {
-  return invokeTauri<ThemeMode>("dock_toggle_theme");
+export function dockToggleTheme(currentResolved: ThemeMode): Promise<ThemeMode | null> {
+  return invokeTauri<ThemeMode>("dock_toggle_theme", { currentResolved });
 }
 
 export function dockToggleSync(): Promise<unknown> {
@@ -86,16 +136,25 @@ export function panelTogglePin(): Promise<boolean | null> {
   return invokeTauri<boolean>("panel_toggle_pin");
 }
 
+export function panelSetBlurLock(locked: boolean): Promise<unknown> {
+  return invokeTauri("panel_set_blur_lock", { locked });
+}
+
 export function panelSetSizeGroup(group: "workspace" | "kanban"): Promise<unknown> {
   return invokeTauri("panel_set_size_group", { group });
 }
 
-export function panelSyncState(state: NativePanelState): Promise<unknown> {
+export function panelSyncState(state: {
+  view: WorkspaceView;
+  theme: ThemePreference;
+  pinned: boolean;
+  syncConnected: boolean;
+}): Promise<unknown> {
   return invokeTauri("panel_sync_state", {
     view: state.view,
     theme: state.theme,
-    panelVisible: state.panelVisible,
     pinned: state.pinned,
+    syncConnected: state.syncConnected,
   });
 }
 

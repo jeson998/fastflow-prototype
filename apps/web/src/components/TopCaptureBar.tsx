@@ -12,7 +12,8 @@ import {
   Search,
   Sun,
 } from "lucide-react";
-import type { FormEvent, RefObject } from "react";
+import type { FormEvent, MouseEvent, RefObject } from "react";
+import { startWindowDragging } from "../bridge/tauri";
 import type { HostMode, WorkspaceView } from "../types/workspace";
 import { formatSignedMoney } from "../utils/format";
 
@@ -85,13 +86,19 @@ export function TopCaptureBar({
 
   const showRunway = Boolean(value.trim() && parsed) || Boolean(error);
 
+  function handleTopbarMouseDown(event: MouseEvent<HTMLDivElement>) {
+    if (!isNativePanel || event.button !== 0 || event.detail !== 1) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("button, input, textarea, a, form")) return;
+    event.preventDefault();
+    startWindowDragging();
+  }
+
   return (
     <header className="ff-topbar-wrap">
-      <div className="ff-topbar" data-tauri-drag-region={isNativePanel ? "" : undefined}>
-        <div className="ff-topbar-title-group" data-tauri-drag-region={isNativePanel ? "" : undefined}>
-          <h1 className="ff-view-title" data-tauri-drag-region={isNativePanel ? "" : undefined}>
-            {VIEW_TITLES[activeView]}
-          </h1>
+      <div className={`ff-topbar ${isNativePanel ? "is-draggable" : ""}`} onMouseDown={handleTopbarMouseDown}>
+        <div className="ff-topbar-title-group">
+          <h1 className="ff-view-title">{VIEW_TITLES[activeView]}</h1>
           {captureToast ? (
             <span className="ff-capture-toast" role="status">
               <span className="ff-flow-rule-inline" aria-hidden="true" />

@@ -20,12 +20,15 @@ import type { FormEvent } from "react";
 import {
   detectDesktopWindowRole,
   getPanelState,
+  getSystemTheme,
   listenPanelCommand,
   listenPanelStateChanged,
   panelHide,
+  panelSetBlurLock,
   panelSetSizeGroup,
   panelSyncState,
   panelTogglePin,
+  type ThemePreference,
 } from "./bridge/tauri";
 import { CommandPalette } from "./components/CommandPalette";
 import { ContextInspector } from "./components/ContextInspector";
@@ -38,6 +41,7 @@ import { NotesView } from "./components/NotesView";
 import { SyncPopover } from "./components/SyncPopover";
 import { TopCaptureBar, type CaptureOverride } from "./components/TopCaptureBar";
 import { TasksView } from "./components/TasksView";
+import { WindowResizeHandles } from "./components/WindowResizeHandles";
 import { createDemoWorkspaceSeed, DEFAULT_MEMBERS, DEFAULT_PROJECTS } from "./data/seed";
 import type {
   BillExtra,
@@ -70,12 +74,12 @@ function createId(): string {
   return crypto.randomUUID();
 }
 
-function readInitialTheme(): ThemeMode {
+function readInitialThemePreference(): ThemePreference {
   const param = new URLSearchParams(window.location.search).get("theme");
-  if (param === "dark" || param === "light") return param;
+  if (param === "dark" || param === "light" || param === "system") return param;
   const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
   if (saved === "dark" || saved === "light") return saved;
-  return "light";
+  return "system";
 }
 
 function readInitialHost(): HostMode {
@@ -133,7 +137,9 @@ export function App() {
 }
 
 function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
-  const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [themePreference, setThemePreference] = useState<ThemePreference>(readInitialThemePreference);
+  const [systemTheme, setSystemTheme] = useState<ThemeMode>(getSystemTheme);
+  const theme: ThemeMode = themePreference === "system" ? systemTheme : themePreference;
   const [hostMode, setHostMode] = useState<HostMode>(() => (isNativePanel ? "desktop-panel" : readInitialHost()));
   const [panelOpen, setPanelOpen] = useState(true);
   const [pinned, setPinned] = useState(false);
@@ -174,6 +180,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   const captureInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const lastSizeGroupRef = useRef<"workspace" | "kanban">("workspace");
 
   function showToast(message: string) {
     setCaptureToast(message);
@@ -226,9 +233,21 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   }
 
   useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (event: MediaQueryListEvent) => setSystemTheme(event.matches ? "dark" : "light");
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-  }, [theme]);
+    if (themePreference === "system") {
+      window.localStorage.removeItem(THEME_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(THEME_STORAGE_KEY, themePreference);
+    }
+  }, [theme, themePreference]);
 
   useEffect(() => {
     document.documentElement.dataset.host = isNativePanel ? "desktop-panel" : hostMode;
@@ -256,6 +275,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     void listenPanelCommand((cmd) => {
       if (!active) return;
       if (cmd.kind === "select-view") {
+        lastSizeGroupRef.current = cmd.view === "board" ? "kanban" : "workspace";
         setView(cmd.view);
         setSelection(null);
       } else if (cmd.kind === "capture") {
@@ -263,7 +283,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       } else if (cmd.kind === "search") {
         setCommandOpen(true);
       } else if (cmd.kind === "set-theme") {
-        setTheme((prev) => (prev === cmd.theme ? prev : cmd.theme));
+        setThemePreference(cmd.theme);
       } else if (cmd.kind === "toggle-sync") {
         setSyncOpen((prev) => !prev);
       }
@@ -275,7 +295,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     void listenPanelStateChanged((next) => {
       if (!active) return;
       setPinned(next.pinned);
-      setTheme((prev) => (prev === next.theme ? prev : next.theme));
+      if (next.theme === "light" || next.theme === "dark") {
+        setThemePreference((prev) => (prev === next.theme ? prev : next.theme));
+      }
     }).then((dispose) => {
       if (active) unlistenState = dispose;
       else dispose();
@@ -290,12 +312,20 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
   useEffect(() => {
     if (!isNativePanel) return;
-    void panelSyncState({ view, theme, panelVisible: true, pinned });
-  }, [isNativePanel, view, theme, pinned]);
+    void panelSyncState({
+      view,
+      theme: themePreference === "system" ? "system" : theme,
+      pinned,
+      syncConnected: Boolean(session),
+    });
+  }, [isNativePanel, view, theme, themePreference, pinned, session]);
 
   useEffect(() => {
     if (!isNativePanel) return;
-    void panelSetSizeGroup(view === "board" ? "kanban" : "workspace");
+    const nextGroup: "workspace" | "kanban" = view === "board" ? "kanban" : "workspace";
+    if (lastSizeGroupRef.current === nextGroup) return;
+    lastSizeGroupRef.current = nextGroup;
+    void panelSetSizeGroup(nextGroup);
   }, [isNativePanel, view]);
 
   useEffect(() => {
@@ -414,8 +444,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       else if (cmd === "ledger" || cmd === "bill") setView("ledger");
       else if (cmd === "notes" || cmd === "note") setView("notes");
       else if (cmd === "tasks" || cmd === "today") setView("tasks");
-      else if (cmd === "dark") setTheme("dark");
-      else if (cmd === "light") setTheme("light");
+      else if (cmd === "dark") setThemePreference("dark");
+      else if (cmd === "light") setThemePreference("light");
+      else if (cmd === "system") setThemePreference("system");
       else setCommandOpen(true);
       setCaptureText("");
       setCaptureOverride("auto");
@@ -937,7 +968,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                 setPanelOpen(true);
                 setCommandOpen(true);
               }}
-              onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+              onToggleTheme={() => setThemePreference(theme === "light" ? "dark" : "light")}
               onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
               onToggleSync={() => setSyncOpen((prev) => !prev)}
               onSelectProjectFilter={(projectId) => setSelectedProjectFilter(projectId)}
@@ -982,6 +1013,8 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
           className={`ff-work-panel ${panelOpen || isNativePanel ? "is-open" : "is-collapsed"} ${selection ? "has-inspector" : ""}`}
           aria-hidden={!isNativePanel && hostMode === "desktop-panel" && !panelOpen}
         >
+          {isNativePanel ? <WindowResizeHandles /> : null}
+
           <TopCaptureBar
             hostMode={hostMode}
             isNativePanel={isNativePanel}
@@ -1002,7 +1035,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
             onOverrideChange={setCaptureOverride}
             onSubmit={(event) => void handleCaptureSubmit(event)}
             onOpenCommand={() => setCommandOpen(true)}
-            onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+            onToggleTheme={() => setThemePreference(theme === "light" ? "dark" : "light")}
             onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
             onTogglePin={() => {
               void panelTogglePin().then((next) => {
@@ -1037,6 +1070,8 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                 onExport={() => void handleExport()}
                 onImport={(file) => void handleImport(file)}
                 onResetDemo={() => void handleResetDemo()}
+                onBeforeFileDialog={() => void panelSetBlurLock(true)}
+                onAfterFileDialog={() => void panelSetBlurLock(false)}
               />
             </div>
           ) : null}
@@ -1170,7 +1205,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
           setView(nextView);
           setSelection(nextSelection ?? null);
         }}
-        onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+        onToggleTheme={() => setThemePreference(theme === "light" ? "dark" : "light")}
         onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
         onResetDemo={() => void handleResetDemo()}
       />
