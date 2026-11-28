@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#171717" />
+    <title>快流 FastFlow · TapNow 桌面概念</title>
+    <link rel="icon" type="image/svg+xml" href="mark.svg" />
+    <link rel="stylesheet" href="tokens.css" />
+    <link rel="stylesheet" href="styles.css?v=20260909-3" />
+    <script src="collections.js" defer></script>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <div class="desktop" id="desktop" aria-label="桌面背景预览">
+      <svg class="wallpaper" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <defs>
+          <linearGradient id="fold" x1=".3" y1="0" x2=".8" y2="1">
+            <stop stop-color="#535452" />
+            <stop offset=".26" stop-color="#262827" />
+            <stop offset=".7" stop-color="#141716" />
+            <stop offset="1" stop-color="#0d100f" />
+          </linearGradient>
+          <linearGradient id="edge" x1="0" x2="1" y1="0" y2=".7">
+            <stop stop-color="#171b19" />
+            <stop offset=".48" stop-color="#777974" />
+            <stop offset=".56" stop-color="#414640" />
+            <stop offset="1" stop-color="#171b18" />
+          </linearGradient>
+          <linearGradient id="front" x1="0" x2=".7" y1="0" y2="1">
+            <stop stop-color="#363b36" />
+            <stop offset=".38" stop-color="#1e231e" />
+            <stop offset="1" stop-color="#0c100e" />
+          </linearGradient>
+          <filter id="grain">
+            <feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="3" stitchTiles="stitch" />
+            <feColorMatrix type="saturate" values="0" />
+            <feComponentTransfer><feFuncA type="linear" slope=".035" /></feComponentTransfer>
+            <feBlend in="SourceGraphic" mode="soft-light" />
+          </filter>
+        </defs>
+        <g filter="url(#grain)">
+          <path
+            d="M-200 850 C280 940 290 70 810 98 C1190 118 1110 620 1800 190 L1800 1200 L-200 1200Z"
+            fill="url(#fold)"
+          />
+          <path
+            d="M-200 851 C280 941 290 71 810 99 C1190 119 1110 621 1800 191"
+            fill="none"
+            stroke="url(#edge)"
+            stroke-width="2"
+          />
+          <path d="M-120 1220 C340 560 420 890 900 425 C1180 158 1480 270 1780 870 L1780 1220Z" fill="url(#front)" />
+          <path
+            d="M-120 1220 C340 560 420 890 900 425 C1180 158 1480 270 1780 870"
+            fill="none"
+            stroke="url(#edge)"
+            stroke-width="1.3"
+            opacity=".55"
+          />
+        </g>
+      </svg>
+      <div class="desktop-clock" aria-hidden="true">
+        <div id="clock">09:41</div>
+        <span id="desktop-date">9 月 9 日，星期三</span>
+      </div>
+    </div>
+    <nav id="dock" class="dock" aria-label="快流常驻功能条"></nav>
+    <main id="workspace" class="workspace" hidden aria-label="快流工作面板"></main>
+    <div id="floating-root"></div>
+    <dialog id="dialog" class="dialog"></dialog>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <div class="preview-caption">
+      <span class="preview-dot"></span>桌面效果预览 <span class="caption-line"></span> FastFlow 01
+      <button id="about-button" aria-label="查看设计说明">?</button>
+    </div>
+  </body>
+</html>

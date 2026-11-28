@@ -8,15 +8,35 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "label": "main",
+        "label": "dock",
+        "url": "dock.html",
         "title": "FastFlow",
-        "width": 1200,
-        "height": 800,
-        "minWidth": 800,
-        "minHeight": 600,
+        "width": 84,
+        "height": 480,
         "decorations": false,
+        "transparent": true,
         "shadow": false,
-        "resizable": true
+        "resizable": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true,
+        "focus": false,
+        "visible": true
+      },
+      {
+        "label": "main",
+        "url": "index.html",
+        "title": "FastFlow",
+        "width": 940,
+        "height": 640,
+        "minWidth": 640,
+        "minHeight": 480,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "resizable": true,
+        "skipTaskbar": true,
+        "dragDropEnabled": false,
+        "visible": true
       }
     ],
     "security": { "csp": null }

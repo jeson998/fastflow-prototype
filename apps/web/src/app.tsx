@@ -40,6 +40,9 @@ export function App() {
   const [title, setTitle] = useState("");
   const [amount, setAmount] = useState("");
   const [captureConfirmed, setCaptureConfirmed] = useState(false);
+  const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [moreOptions, setMoreOptions] = useState(false);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [bills, setBills] = useState<Bill[]>([]);
@@ -440,23 +443,18 @@ export function App() {
             <p className="empty">还没有任务。写下一件最重要的事。</p>
           ) : (
             <ul>
-              {activeTasks.map((task) => (
-                <li key={task.id}>
-                  <button
-                    className="task-marker"
-                    aria-label={`完成 ${task.title}`}
-                    onClick={() => void toggleTask(task)}
-                  />
-                  <span>{task.title}</span>
-                  <button
-                    className="text-button compact"
-                    aria-label={`删除 ${task.title}`}
-                    onClick={() => void deleteTask(task)}
-                  >
-                    删除
-                  </button>
-                </li>
-              ))}
+              {activeTasks.map((task) => {
+                const expanded = expandedTaskId === task.id;
+                return (
+                  <li className={expanded ? "task-item expanded" : "task-item"} key={task.id}>
+                    <button className="task-marker" aria-label={`完成 ${task.title}`} onClick={() => void toggleTask(task)} />
+                    <button className="task-main" type="button" aria-expanded={expanded} onClick={() => setExpandedTaskId(expanded ? null : task.id)}>
+                      <span>{task.title}</span><small>{expanded ? "隐藏详情⌃" : "展开⌄"}</small>
+                    </button>
+                    {expanded ? <div className="task-details"><span>状态：进行中</span><span>优先级：{task.priority ?? "普通"}</span><button className="text-button compact" aria-label={`删除 ${task.title}`} onClick={() => void deleteTask(task)}>删除</button></div> : null}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>

@@ -150,12 +150,12 @@ SqliteAdapter         # macOS / Windows / iPad
 
 ### 4.4 视觉只走一条产品轨道
 
-产品视觉的唯一来源是 `DESIGN.md` 与 `@fastflow/ui`。
+当前工作基线是桌面宿主（`apps/desktop`，预览 `http://localhost:8081/`）。
 
-- 新界面、新组件、新强调色只进入 `apps/web`，通过 `@fastflow/ui` token 消费。
-- `apps/desktop/stitch-taskflow.css` 是 Tauri 宿主对当前原型的冻结覆盖层，不再扩展产品级视觉。
-- 原型文件只修行为，不再长出第三套皮肤。
-- 禁止再为 desktop / Chrome / web 各写一套 accent、字体或卡片语言。
+- 新界面、新强调色、布局调整先进入 `apps/desktop/stitch-taskflow.css`。
+- `apps/web` 与裸浏览器原型暂时停更视觉，避免再长出第二套皮。
+- `@fastflow/ui` 仍作为桌面定稿后的 token 提取目标，而不是当前改界面的入口。
+- 原型 JS/HTML 只修桌面宿主需要的行为，不在 `fastflow-v8.css` 另开一套皮肤。
 
 ## 5. 分阶段开发计划
 

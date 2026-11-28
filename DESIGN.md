@@ -183,10 +183,10 @@ Secondary views—overview, calendar, activity, archived items, filters, bulk ac
 
 ## 10. Visual Ownership
 
-There is one product visual source of truth: this file plus `@fastflow/ui`.
+Current working baseline: the desktop host at `apps/desktop` (preview `http://localhost:8081/`).
 
-- `packages/ui` holds the shared tokens. New screens, components, and accent decisions go into `apps/web` and consume those tokens.
-- `apps/desktop/stitch-taskflow.css` is a frozen Tauri host overlay for the current prototype. Do not add product views, a second accent system, or a competing type ramp there.
-- Prototype HTML/JS may receive behavior fixes only. Do not introduce a third visual language in `snapdo-prototype-v4.html` or `fastflow-v8.css`.
-- Desktop teal/green host colors and Web Inter/black leftovers are migration residue. They must not be copied forward.
+- Product visuals for this pass live in `apps/desktop/stitch-taskflow.css` plus host chrome in `desktop.css`.
+- `apps/web` and the raw browser prototype are parked. Do not add parallel screens or a second accent system there until this desktop baseline is ready to migrate.
+- `@fastflow/ui` remains the token extraction target when the desktop look is stable enough to share.
+- Prototype HTML/JS may receive behavior fixes needed by the desktop host. Do not grow a third visual language in `fastflow-v8.css`.
 
