@@ -4,16 +4,34 @@ import { guessBillCategory, parseCapture } from "./capture-parser";
 describe("parseCapture", () => {
   it("识别任务及其元数据", () => {
     const result = parseCapture("联系客户 #kefu @阿伟 !高 ^明天");
-    expect(result).toMatchObject({ kind: "task", title: "联系客户", projectQuery: "kefu", assigneeQuery: "阿伟", priority: "high", dueText: "明天" });
+    expect(result).toMatchObject({
+      kind: "task",
+      title: "联系客户",
+      projectQuery: "kefu",
+      assigneeQuery: "阿伟",
+      priority: "high",
+      dueText: "明天",
+    });
   });
 
   it("识别带金额和项目的支出", () => {
-    expect(parseCapture("云服务器续费 199 元 #kefu")).toMatchObject({ kind: "bill", title: "云服务器续费", amount: 199, direction: "out", projectQuery: "kefu" });
+    expect(parseCapture("云服务器续费 199 元 #kefu")).toMatchObject({
+      kind: "bill",
+      title: "云服务器续费",
+      amount: 199,
+      direction: "out",
+      projectQuery: "kefu",
+    });
   });
 
   it("识别正数收入和中文金额", () => {
     expect(parseCapture("+5000 客户预付款")).toMatchObject({ kind: "bill", amount: 5000, direction: "in" });
-    expect(parseCapture("午饭 三十五元")).toMatchObject({ kind: "bill", amount: 35, direction: "out", category: "餐饮" });
+    expect(parseCapture("午饭 三十五元")).toMatchObject({
+      kind: "bill",
+      amount: 35,
+      direction: "out",
+      category: "餐饮",
+    });
   });
 
   it("不把普通数字误判成账单", () => {

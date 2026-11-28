@@ -19,7 +19,9 @@ function savedWindowSize(group) {
     const state = JSON.parse(localStorage.getItem("snapdo-v4-obsidian-atelier-v1") || "null");
     const sizes = state?.ui?.customSizes || {};
     if (group === "kanban") return sizes.kanban || null;
-    return sizes.workspace || sizes.notes || sizes.todo || sizes.books || sizes.settings || state?.ui?.customSize || null;
+    return (
+      sizes.workspace || sizes.notes || sizes.todo || sizes.books || sizes.settings || state?.ui?.customSize || null
+    );
   } catch {
     return null;
   }
@@ -66,9 +68,13 @@ document.getElementById("desktopClose")?.addEventListener("click", () => {
   invokeWindow("close_window");
 });
 
-document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  invokeWindow("hide_window");
-}, true);
+document.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    invokeWindow("hide_window");
+  },
+  true,
+);

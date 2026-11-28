@@ -198,15 +198,29 @@ export function App() {
       };
       const createOne = async (item: NonNullable<typeof intentPreview>) => {
         if (item.kind === "task") {
-          const task = await createTask({ title: item.title || title, assigneeId: "me", priority: item.priority }, { taskRepository, ...common });
+          const task = await createTask(
+            { title: item.title || title, assigneeId: "me", priority: item.priority },
+            { taskRepository, ...common },
+          );
           setTasks((current) => [task, ...current]);
           await enqueueChange("task", task);
         } else if (item.kind === "note") {
-          const note = await createNote({ content: item.title || title, tags: item.tags }, { noteRepository, ...common });
+          const note = await createNote(
+            { content: item.title || title, tags: item.tags },
+            { noteRepository, ...common },
+          );
           setNotes((current) => [note, ...current]);
           await enqueueChange("note", note);
         } else if (item.kind === "bill") {
-          const bill = await createBill({ title: item.title || title, amount: Number(amount) || item.amount || 0, direction: item.direction ?? "out", ownerId: "me" }, { billRepository, ...common });
+          const bill = await createBill(
+            {
+              title: item.title || title,
+              amount: Number(amount) || item.amount || 0,
+              direction: item.direction ?? "out",
+              ownerId: "me",
+            },
+            { billRepository, ...common },
+          );
           setBills((current) => [bill, ...current]);
           await enqueueChange("bill", bill);
         }
@@ -388,7 +402,11 @@ export function App() {
             <input
               id="capture-title-input"
               value={title}
-              onChange={(event) => { setTitle(event.target.value); setCaptureConfirmed(false); setError(""); }}
+              onChange={(event) => {
+                setTitle(event.target.value);
+                setCaptureConfirmed(false);
+                setError("");
+              }}
               placeholder={
                 mode === "note"
                   ? "例如：下周联系设计师"
@@ -416,7 +434,14 @@ export function App() {
                 ? `识别为${intentPreview.direction === "in" ? "收入" : "支出"}：¥${intentPreview.amount}${intentPreview.projectQuery ? ` · #${intentPreview.projectQuery}` : ""}`
                 : `识别到任务${intentPreview.priority ? ` · ${intentPreview.priority === "high" ? "高优先级" : intentPreview.priority === "mid" ? "中优先级" : "低优先级"}` : ""}${intentPreview.dueText ? ` · ${intentPreview.dueText}` : ""}`}
               {intentPreview.needsConfirmation ? (
-                <button type="button" className="text-button" onClick={() => { setCaptureConfirmed(true); setError(""); }}>
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
+                    setCaptureConfirmed(true);
+                    setError("");
+                  }}
+                >
                   确认此分类
                 </button>
               ) : null}
