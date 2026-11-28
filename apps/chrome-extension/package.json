@@ -2,8 +2,11 @@
   "name": "@fastflow/chrome-extension",
   "private": true,
   "version": "0.1.4",
+  "fastflow": {
+    "status": "frozen",
+    "reason": "Frozen until Windows desktop and @fastflow/web stabilize."
+  },
   "scripts": {
-    "build": "node ../../scripts/build-chrome-extension.mjs",
-    "typecheck": "node -e \"console.log('Chrome extension uses browser-native JavaScript.')\""
+    "build:frozen": "node ../../scripts/build-chrome-extension.mjs"
   }
 }

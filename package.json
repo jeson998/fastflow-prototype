@@ -9,7 +9,8 @@
   ],
   "scripts": {
     "dev": "npm run dev --workspace=@fastflow/web",
-    "build": "npm run build --workspace=@fastflow/web && npm run build --workspace=@fastflow/api && npm run build --workspace=@fastflow/chrome-extension && npm run build --workspace=@fastflow/utools && npm run build --workspace=@fastflow/desktop && npm run build --workspace=@fastflow/mobile",
+    "build": "npm run build --workspace=@fastflow/web && npm run build --workspace=@fastflow/api && npm run build --workspace=@fastflow/desktop",
+    "check:desktop-rust": "npm run check:rust --workspace=@fastflow/desktop",
     "lint": "eslint .",
     "format:check": "prettier --check .",
     "format": "prettier --write .",

@@ -4,6 +4,7 @@
   "version": "0.1.1",
   "scripts": {
     "build": "node ../../scripts/build-desktop-frontend.mjs",
-    "typecheck": "node -e \"console.log('Tauri shell configuration is validated in release CI.')\""
+    "typecheck": "node ../../scripts/check-desktop.mjs",
+    "check:rust": "cargo check --manifest-path src-tauri/Cargo.toml"
   }
 }

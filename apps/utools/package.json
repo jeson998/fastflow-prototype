@@ -2,8 +2,9 @@
   "name": "@fastflow/utools",
   "private": true,
   "version": "0.1.0",
-  "scripts": {
-    "build": "node -e \"console.log('uTools plugin is loaded from this directory.')\"",
-    "typecheck": "node -e \"console.log('uTools plugin uses browser-native JavaScript.')\""
-  }
+  "fastflow": {
+    "status": "frozen",
+    "reason": "Frozen until Windows desktop and @fastflow/web stabilize."
+  },
+  "scripts": {}
 }
