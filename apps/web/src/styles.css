@@ -2645,6 +2645,104 @@ textarea:focus-visible {
   }
 }
 
+/* =========================================================
+   Native Tauri Dual-Window Shell (?window=dock / ?window=panel)
+   ========================================================= */
+
+html[data-window="dock"],
+html[data-window="dock"] body,
+html[data-window="dock"] #root {
+  background: transparent !important;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.ff-native-dock-canvas {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  background: transparent;
+}
+
+.ff-dock.is-native-dock {
+  box-shadow: 0 8px 24px rgba(25, 26, 22, 0.16);
+}
+
+[data-theme="dark"] .ff-dock.is-native-dock {
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
+}
+
+.ff-dock-drag-handle {
+  width: 100%;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  flex-shrink: 0;
+}
+
+.ff-dock-drag-handle:active {
+  cursor: grabbing;
+}
+
+.ff-dock-drag-bar {
+  width: 18px;
+  height: 3px;
+  border-radius: 2px;
+  background-color: var(--ff-border-strong);
+}
+
+html[data-window="panel"],
+html[data-window="panel"] body,
+html[data-window="panel"] #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
+.ff-stage.is-native-panel-stage {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  background: transparent;
+}
+
+.ff-stage.is-native-panel-stage .ff-shell-frame {
+  width: 100%;
+  height: 100%;
+  gap: 0;
+}
+
+.ff-stage.is-native-panel-stage .ff-work-panel {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--ff-radius-lg);
+  border: 1px solid var(--ff-border-strong);
+  box-shadow: none;
+}
+
+.ff-stage.is-native-panel-stage .ff-inspector {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  box-shadow: var(--ff-shadow-popover);
+}
+
+.ff-native-sync-anchor {
+  position: absolute;
+  top: 48px;
+  right: 16px;
+  z-index: 40;
+}
+
+.ff-native-sync-anchor .ff-popover-anchor {
+  position: static;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

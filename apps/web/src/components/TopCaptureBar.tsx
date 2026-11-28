@@ -7,6 +7,8 @@ import {
   Moon,
   PanelLeftClose,
   PictureInPicture2,
+  Pin,
+  PinOff,
   Search,
   Sun,
 } from "lucide-react";
@@ -18,6 +20,8 @@ export type CaptureOverride = "auto" | "task" | "note" | "bill";
 
 interface TopCaptureBarProps {
   hostMode: HostMode;
+  isNativePanel?: boolean;
+  pinned?: boolean;
   activeView: WorkspaceView;
   theme: ThemeMode;
   inputRef: RefObject<HTMLInputElement | null>;
@@ -32,6 +36,7 @@ interface TopCaptureBarProps {
   onOpenCommand: () => void;
   onToggleTheme: () => void;
   onToggleHost: () => void;
+  onTogglePin?: () => void;
   onCollapsePanel: () => void;
 }
 
@@ -50,6 +55,8 @@ const PRIORITY_LABEL: Record<string, string> = {
 
 export function TopCaptureBar({
   hostMode,
+  isNativePanel = false,
+  pinned = false,
   activeView,
   theme,
   inputRef,
@@ -64,6 +71,7 @@ export function TopCaptureBar({
   onOpenCommand,
   onToggleTheme,
   onToggleHost,
+  onTogglePin,
   onCollapsePanel,
 }: TopCaptureBarProps) {
   const effectiveKind =
@@ -79,9 +87,11 @@ export function TopCaptureBar({
 
   return (
     <header className="ff-topbar-wrap">
-      <div className="ff-topbar">
-        <div className="ff-topbar-title-group">
-          <h1 className="ff-view-title">{VIEW_TITLES[activeView]}</h1>
+      <div className="ff-topbar" data-tauri-drag-region={isNativePanel ? "" : undefined}>
+        <div className="ff-topbar-title-group" data-tauri-drag-region={isNativePanel ? "" : undefined}>
+          <h1 className="ff-view-title" data-tauri-drag-region={isNativePanel ? "" : undefined}>
+            {VIEW_TITLES[activeView]}
+          </h1>
           {captureToast ? (
             <span className="ff-capture-toast" role="status">
               <span className="ff-flow-rule-inline" aria-hidden="true" />
@@ -125,20 +135,22 @@ export function TopCaptureBar({
             <span className="ff-topbar-btn-label">{theme === "light" ? "暖纸" : "石墨"}</span>
           </button>
 
-          <button
-            type="button"
-            className="ff-topbar-pill-btn"
-            onClick={onToggleHost}
-            title={hostMode === "desktop-panel" ? "切换为 Web 全屏工作台" : "切换为桌面随呼随隐浮窗"}
-            aria-label="切换宿主形态"
-          >
-            {hostMode === "desktop-panel" ? (
-              <Maximize2 size={16} strokeWidth={1.5} />
-            ) : (
-              <PictureInPicture2 size={16} strokeWidth={1.5} />
-            )}
-            <span className="ff-topbar-btn-label">{hostMode === "desktop-panel" ? "全屏" : "浮窗"}</span>
-          </button>
+          {!isNativePanel ? (
+            <button
+              type="button"
+              className="ff-topbar-pill-btn"
+              onClick={onToggleHost}
+              title={hostMode === "desktop-panel" ? "切换为 Web 全屏工作台" : "切换为桌面随呼随隐浮窗"}
+              aria-label="切换宿主形态"
+            >
+              {hostMode === "desktop-panel" ? (
+                <Maximize2 size={16} strokeWidth={1.5} />
+              ) : (
+                <PictureInPicture2 size={16} strokeWidth={1.5} />
+              )}
+              <span className="ff-topbar-btn-label">{hostMode === "desktop-panel" ? "全屏" : "浮窗"}</span>
+            </button>
+          ) : null}
 
           <button
             type="button"
@@ -150,7 +162,20 @@ export function TopCaptureBar({
             <Search size={16} strokeWidth={1.5} />
           </button>
 
-          {hostMode === "desktop-panel" ? (
+          {isNativePanel && onTogglePin ? (
+            <button
+              type="button"
+              className={`ff-icon-btn-sm ${pinned ? "is-pinned" : ""}`}
+              onClick={onTogglePin}
+              title={pinned ? "已置顶锁定（失焦不自动隐藏）" : "置顶锁定窗口"}
+              aria-label={pinned ? "取消置顶锁定" : "置顶锁定"}
+              aria-pressed={pinned}
+            >
+              {pinned ? <PinOff size={16} strokeWidth={1.5} /> : <Pin size={16} strokeWidth={1.5} />}
+            </button>
+          ) : null}
+
+          {hostMode === "desktop-panel" || isNativePanel ? (
             <button
               type="button"
               className="ff-icon-btn-sm"

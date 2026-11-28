@@ -17,9 +17,20 @@ import { FastFlowApiClient, syncWorkspace, type AuthSession, type SyncEntityType
 import type { ThemeMode } from "@fastflow/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import {
+  detectDesktopWindowRole,
+  getPanelState,
+  listenPanelCommand,
+  listenPanelStateChanged,
+  panelHide,
+  panelSetSizeGroup,
+  panelSyncState,
+  panelTogglePin,
+} from "./bridge/tauri";
 import { CommandPalette } from "./components/CommandPalette";
 import { ContextInspector } from "./components/ContextInspector";
 import { Dock } from "./components/Dock";
+import { DockWindow } from "./components/DockWindow";
 import { KanbanView } from "./components/KanbanView";
 import { KeycapBar } from "./components/KeycapBar";
 import { LedgerView } from "./components/LedgerView";
@@ -114,9 +125,18 @@ function saveMetaStore(meta: WorkspaceMetaStore): void {
 }
 
 export function App() {
+  const windowRole = detectDesktopWindowRole();
+  if (windowRole === "dock") {
+    return <DockWindow />;
+  }
+  return <WorkspaceApp isNativePanel={windowRole === "panel"} />;
+}
+
+function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
-  const [hostMode, setHostMode] = useState<HostMode>(readInitialHost);
+  const [hostMode, setHostMode] = useState<HostMode>(() => (isNativePanel ? "desktop-panel" : readInitialHost()));
   const [panelOpen, setPanelOpen] = useState(true);
+  const [pinned, setPinned] = useState(false);
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
 
   const [view, setView] = useState<WorkspaceView>("tasks");
@@ -211,10 +231,72 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
-    document.documentElement.dataset.host = hostMode;
-    window.localStorage.setItem(HOST_STORAGE_KEY, hostMode);
-    if (hostMode === "web") setPanelOpen(true);
-  }, [hostMode]);
+    document.documentElement.dataset.host = isNativePanel ? "desktop-panel" : hostMode;
+    if (isNativePanel) {
+      document.documentElement.dataset.window = "panel";
+      setPanelOpen(true);
+    } else {
+      delete document.documentElement.dataset.window;
+      window.localStorage.setItem(HOST_STORAGE_KEY, hostMode);
+      if (hostMode === "web") setPanelOpen(true);
+    }
+  }, [hostMode, isNativePanel]);
+
+  useEffect(() => {
+    if (!isNativePanel) return;
+    let active = true;
+    let unlistenCmd: (() => void) | null = null;
+    let unlistenState: (() => void) | null = null;
+
+    void getPanelState().then((initial) => {
+      if (!active || !initial) return;
+      setPinned(initial.pinned);
+    });
+
+    void listenPanelCommand((cmd) => {
+      if (!active) return;
+      if (cmd.kind === "select-view") {
+        setView(cmd.view);
+        setSelection(null);
+      } else if (cmd.kind === "capture") {
+        requestAnimationFrame(() => captureInputRef.current?.focus());
+      } else if (cmd.kind === "search") {
+        setCommandOpen(true);
+      } else if (cmd.kind === "set-theme") {
+        setTheme((prev) => (prev === cmd.theme ? prev : cmd.theme));
+      } else if (cmd.kind === "toggle-sync") {
+        setSyncOpen((prev) => !prev);
+      }
+    }).then((dispose) => {
+      if (active) unlistenCmd = dispose;
+      else dispose();
+    });
+
+    void listenPanelStateChanged((next) => {
+      if (!active) return;
+      setPinned(next.pinned);
+      setTheme((prev) => (prev === next.theme ? prev : next.theme));
+    }).then((dispose) => {
+      if (active) unlistenState = dispose;
+      else dispose();
+    });
+
+    return () => {
+      active = false;
+      if (unlistenCmd) unlistenCmd();
+      if (unlistenState) unlistenState();
+    };
+  }, [isNativePanel]);
+
+  useEffect(() => {
+    if (!isNativePanel) return;
+    void panelSyncState({ view, theme, panelVisible: true, pinned });
+  }, [isNativePanel, view, theme, pinned]);
+
+  useEffect(() => {
+    if (!isNativePanel) return;
+    void panelSetSizeGroup(view === "board" ? "kanban" : "workspace");
+  }, [isNativePanel, view]);
 
   useEffect(() => {
     void loadWorkspace().catch(() => setCaptureError("本地存储初始化失败，请检查浏览器权限"));
@@ -246,6 +328,8 @@ export function App() {
           setCaptureText("");
           setCaptureOverride("auto");
           setCaptureError("");
+        } else if (isNativePanel) {
+          void panelHide();
         } else if (hostMode === "desktop-panel" && panelOpen) {
           setPanelOpen(false);
         }
@@ -261,7 +345,7 @@ export function App() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [captureText, commandOpen, hostMode, panelOpen, selection, syncOpen]);
+  }, [captureText, commandOpen, hostMode, isNativePanel, panelOpen, selection, syncOpen]);
 
   async function synchronize(activeSession = session) {
     if (!activeSession) return;
@@ -816,72 +900,74 @@ export function App() {
 
   return (
     <div
-      className={`ff-stage ${hostMode === "desktop-panel" ? "is-desktop-stage" : "is-web-stage"}`}
+      className={`ff-stage ${isNativePanel ? "is-native-panel-stage" : hostMode === "desktop-panel" ? "is-desktop-stage" : "is-web-stage"}`}
       data-host={hostMode}
       data-panel-open={panelOpen ? "true" : "false"}
       onClick={(event) => {
-        if (hostMode === "desktop-panel" && panelOpen && event.target === event.currentTarget) {
+        if (!isNativePanel && hostMode === "desktop-panel" && panelOpen && event.target === event.currentTarget) {
           setPanelOpen(false);
           setSyncOpen(false);
         }
       }}
     >
-      <div className={`ff-shell-frame ${isBoardWide ? "is-board-wide" : ""}`}>
-        <div className="ff-dock-column">
-          <Dock
-            hostMode={hostMode}
-            panelOpen={panelOpen}
-            sidebarExpanded={sidebarExpanded}
-            activeView={view}
-            theme={theme}
-            currentMember={currentMember}
-            projects={meta.projects}
-            selectedProjectFilter={selectedProjectFilter}
-            syncConnected={Boolean(session)}
-            syncOpen={syncOpen}
-            taskCount={activeTaskCount}
-            noteCount={inboxNoteCount}
-            reimburseCount={pendingReimburseCount}
-            onQuickCapture={() => {
-              setPanelOpen(true);
-              requestAnimationFrame(() => captureInputRef.current?.focus());
-            }}
-            onSelectView={handleSelectView}
-            onToggleSidebar={() => setSidebarExpanded((prev) => !prev)}
-            onOpenCommand={() => {
-              setPanelOpen(true);
-              setCommandOpen(true);
-            }}
-            onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
-            onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
-            onToggleSync={() => setSyncOpen((prev) => !prev)}
-            onSelectProjectFilter={(projectId) => setSelectedProjectFilter(projectId)}
-          />
+      <div className={`ff-shell-frame ${isBoardWide && !isNativePanel ? "is-board-wide" : ""}`}>
+        {!isNativePanel ? (
+          <div className="ff-dock-column">
+            <Dock
+              hostMode={hostMode}
+              panelOpen={panelOpen}
+              sidebarExpanded={sidebarExpanded}
+              activeView={view}
+              theme={theme}
+              currentMember={currentMember}
+              projects={meta.projects}
+              selectedProjectFilter={selectedProjectFilter}
+              syncConnected={Boolean(session)}
+              syncOpen={syncOpen}
+              taskCount={activeTaskCount}
+              noteCount={inboxNoteCount}
+              reimburseCount={pendingReimburseCount}
+              onQuickCapture={() => {
+                setPanelOpen(true);
+                requestAnimationFrame(() => captureInputRef.current?.focus());
+              }}
+              onSelectView={handleSelectView}
+              onToggleSidebar={() => setSidebarExpanded((prev) => !prev)}
+              onOpenCommand={() => {
+                setPanelOpen(true);
+                setCommandOpen(true);
+              }}
+              onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+              onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
+              onToggleSync={() => setSyncOpen((prev) => !prev)}
+              onSelectProjectFilter={(projectId) => setSelectedProjectFilter(projectId)}
+            />
 
-          <SyncPopover
-            open={syncOpen}
-            session={session}
-            syncStatus={syncStatus}
-            authEmail={authEmail}
-            authPassword={authPassword}
-            displayName={displayName}
-            authBusy={authBusy}
-            authError={authError}
-            fileInputRef={fileInputRef}
-            onClose={() => setSyncOpen(false)}
-            onAuthEmailChange={setAuthEmail}
-            onAuthPasswordChange={setAuthPassword}
-            onDisplayNameChange={setDisplayName}
-            onAuthenticate={(event, action) => void handleAuthenticate(event, action)}
-            onSyncNow={() => void synchronize()}
-            onLogout={() => void handleLogout()}
-            onExport={() => void handleExport()}
-            onImport={(file) => void handleImport(file)}
-            onResetDemo={() => void handleResetDemo()}
-          />
-        </div>
+            <SyncPopover
+              open={syncOpen}
+              session={session}
+              syncStatus={syncStatus}
+              authEmail={authEmail}
+              authPassword={authPassword}
+              displayName={displayName}
+              authBusy={authBusy}
+              authError={authError}
+              fileInputRef={fileInputRef}
+              onClose={() => setSyncOpen(false)}
+              onAuthEmailChange={setAuthEmail}
+              onAuthPasswordChange={setAuthPassword}
+              onDisplayNameChange={setDisplayName}
+              onAuthenticate={(event, action) => void handleAuthenticate(event, action)}
+              onSyncNow={() => void synchronize()}
+              onLogout={() => void handleLogout()}
+              onExport={() => void handleExport()}
+              onImport={(file) => void handleImport(file)}
+              onResetDemo={() => void handleResetDemo()}
+            />
+          </div>
+        ) : null}
 
-        {hostMode === "desktop-panel" && !panelOpen ? (
+        {!isNativePanel && hostMode === "desktop-panel" && !panelOpen ? (
           <div className="ff-collapsed-hint" role="status">
             <button type="button" className="ff-summon-pill" onClick={() => setPanelOpen(true)}>
               <span className="ff-flow-rule-inline" aria-hidden="true" />
@@ -893,11 +979,13 @@ export function App() {
         ) : null}
 
         <main
-          className={`ff-work-panel ${panelOpen ? "is-open" : "is-collapsed"} ${selection ? "has-inspector" : ""}`}
-          aria-hidden={hostMode === "desktop-panel" && !panelOpen}
+          className={`ff-work-panel ${panelOpen || isNativePanel ? "is-open" : "is-collapsed"} ${selection ? "has-inspector" : ""}`}
+          aria-hidden={!isNativePanel && hostMode === "desktop-panel" && !panelOpen}
         >
           <TopCaptureBar
             hostMode={hostMode}
+            isNativePanel={isNativePanel}
+            pinned={pinned}
             activeView={view}
             theme={theme}
             inputRef={captureInputRef}
@@ -916,8 +1004,42 @@ export function App() {
             onOpenCommand={() => setCommandOpen(true)}
             onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
             onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
-            onCollapsePanel={() => setPanelOpen(false)}
+            onTogglePin={() => {
+              void panelTogglePin().then((next) => {
+                if (typeof next === "boolean") setPinned(next);
+              });
+            }}
+            onCollapsePanel={() => {
+              if (isNativePanel) void panelHide();
+              else setPanelOpen(false);
+            }}
           />
+
+          {isNativePanel && syncOpen ? (
+            <div className="ff-native-sync-anchor">
+              <SyncPopover
+                open={syncOpen}
+                session={session}
+                syncStatus={syncStatus}
+                authEmail={authEmail}
+                authPassword={authPassword}
+                displayName={displayName}
+                authBusy={authBusy}
+                authError={authError}
+                fileInputRef={fileInputRef}
+                onClose={() => setSyncOpen(false)}
+                onAuthEmailChange={setAuthEmail}
+                onAuthPasswordChange={setAuthPassword}
+                onDisplayNameChange={setDisplayName}
+                onAuthenticate={(event, action) => void handleAuthenticate(event, action)}
+                onSyncNow={() => void synchronize()}
+                onLogout={() => void handleLogout()}
+                onExport={() => void handleExport()}
+                onImport={(file) => void handleImport(file)}
+                onResetDemo={() => void handleResetDemo()}
+              />
+            </div>
+          ) : null}
 
           <div className="ff-panel-body">
             <div className="ff-panel-content">
