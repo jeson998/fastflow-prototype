@@ -2,9 +2,7 @@ node_modules/
 dist/
 test-results/
 playwright-report/
-snapdo-prototype-v4.html
-fastflow-v8.js
-fastflow-v8.css
+archive/
 DESIGN.md
 DEVELOPMENT-PLAN.md
 server/migrations/

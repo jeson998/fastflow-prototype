@@ -13,7 +13,11 @@ ehthumbs.db
 
 # Agent / local tool session state (not product source)
 .workbuddy/
+.cursor/
 opencode.jsonc
+
+# Non-npm lockfiles (repo uses npm workspaces)
+pnpm-lock.yaml
 
 # Browser test artifacts
 .playwright-cli/
@@ -30,6 +34,9 @@ output/
 node_modules/
 dist/
 *.tsbuildinfo
+
+# Locally packaged Chrome extension archives
+apps/chrome-extension/*.zip
 
 # Tauri generated schemas and Rust build output
 apps/desktop/src-tauri/gen/

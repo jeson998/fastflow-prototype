@@ -4,17 +4,20 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
+const archiveRoot = join(root, "archive", "prototype-v8");
 const extensionRoot = join(root, "apps", "chrome-extension");
 const output = join(extensionRoot, "dist");
-const prototype = join(root, "snapdo-prototype-v4.html");
+// Frozen platform transitional script: points to the archived v8 prototype.
+// Chrome extension is frozen until Windows desktop + @fastflow/web stabilize.
+const prototype = join(archiveRoot, "snapdo-prototype-v4.html");
 
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 for (const file of ["manifest.json", "background.js", "content.js"]) {
   await cp(join(extensionRoot, file), join(output, file));
 }
-await cp(join(root, "fastflow-v8.css"), join(output, "fastflow-v8.css"));
-await cp(join(root, "fastflow-v8.js"), join(output, "fastflow-v8.js"));
+await cp(join(archiveRoot, "fastflow-v8.css"), join(output, "fastflow-v8.css"));
+await cp(join(archiveRoot, "fastflow-v8.js"), join(output, "fastflow-v8.js"));
 await cp(join(extensionRoot, "popup-override.css"), join(output, "popup-override.css"));
 
 const source = await readFile(prototype, "utf8");
