@@ -1,8 +1,8 @@
-# Design System: SnapDo / Flowline
+# Design System: FastFlow (formerly SnapDo / Flowline)
 
 ## 1. Visual Theme & Atmosphere
 
-SnapDo should feel like a quiet editorial instrument for directing attention, not a conventional project-management dashboard. The interface is desktop-first, calm at rest, and precise in motion. It combines the restraint of a well-made notebook with the immediacy of a command palette.
+FastFlow is a desktop-first workspace built for **small teams** combining **always-accessible desktop summon/auto-hide**, **structured task orchestration**, and **small-team finance & ledger management**. It should feel like a quiet editorial instrument for directing attention, not a conventional project-management dashboard. The interface is calm at rest and precise in motion, combining the restraint of a well-made notebook with the immediacy of a command palette.
 
 - **Atmosphere:** quiet, tactile, editorial, focused, intelligent
 - **Density:** 4/10 — daily-app clarity with generous breathing room
@@ -181,12 +181,13 @@ Secondary views—overview, calendar, activity, archived items, filters, bulk ac
 - No overlapping text and graphics.
 - No motion that changes layout dimensions or blocks interaction.
 
-## 10. Visual Ownership
+## 10. Visual Ownership & Convergence
 
-There is one product visual source of truth: this file plus `@fastflow/ui`.
+There is **one** product visual source of truth: this file (`DESIGN.md`) plus `@fastflow/ui` (`packages/ui`).
 
-- `packages/ui` holds the shared tokens. New screens, components, and accent decisions go into `apps/web` and consume those tokens.
-- `apps/desktop/stitch-taskflow.css` is a frozen Tauri host overlay for the current prototype. Do not add product views, a second accent system, or a competing type ramp there.
-- Prototype HTML/JS may receive behavior fixes only. Do not introduce a third visual language in `snapdo-prototype-v4.html` or `fastflow-v8.css`.
-- Desktop teal/green host colors and Web Inter/black leftovers are migration residue. They must not be copied forward.
+- **Single product frontend:** `apps/web` (React 19 + TypeScript + `@fastflow/ui`) is the sole product frontend consuming `DESIGN.md` tokens. All new screens, components, and accent decisions go into `apps/web` and `packages/ui`.
+- **Windows desktop shell (`apps/desktop`, Tauri 2):** Default interaction model is **persistent edge mini Dock + global shortcut summon + blur auto-hide**. Phase 1 will unify the Rust dual-window dock shell (preserved for reference on `exp/tapnow-dock-shell`) directly with `@fastflow/web` so desktop and web share one visual system and one codebase.
+- **Retired prototype & frozen skins (`archive/prototype-v8/`):** Legacy `snapdo-prototype-v4.html`, `fastflow-v8.js`, `fastflow-v8.css`, `fastflow-todoist-theme.css`, and `stitch-taskflow.css` are archived for interaction reference only and have exited the product mainline. Do not add product views, a second accent system, or a competing type ramp there.
+- **Frozen clients:** `apps/chrome-extension`, `apps/utools`, and `apps/mobile` (macOS / iPadOS) are frozen until Windows desktop + Web are stable.
+- Desktop teal/green host colors and legacy Inter/black leftovers are migration residue and must not be copied forward.
 

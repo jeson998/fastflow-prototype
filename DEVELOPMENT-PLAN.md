@@ -1,43 +1,52 @@
-# FastFlow 多平台开发计划
+# FastFlow 收敛重构与演进计划
 
-> 目标：将当前 FastFlow 高保真原型，逐步演进为可安装、可离线、可同步、可发布到多个平台的效率工具。
+> 产品北极星：**小团队使用 + 桌面随时呼出/随时隐藏 + 强大任务编排 + 小团队财务管理记账**。
+>
+> 工程策略：**唯一主干 `main` + 唯一产品前端 `apps/web`（React 19 + `@fastflow/ui` + `DESIGN.md` tokens）+ Windows Tauri 2 桌面优先收敛**。
 
-## 当前实施状态（2026-07-29）
+## 当前实施状态（Phase 0 收敛归位）
 
-- 已完成：TypeScript monorepo、React/Vite Web 应用壳、IndexedDB 迁移/备份、任务/闪念/账单基础流程、账号与本地优先同步基础、Chrome/uTools/Tauri/PWA 外壳、单元测试与 CI 流程。
-- 进行中：完整原型交互迁移、可持久会话、团队权限、真实设备同步验证、SQLite 适配器与原生外壳构建。
-- 需外部权限/环境：macOS 签名与公证、MSIX 签名、iPad 真机验证、Chrome/uTools/App Store 商店账号与最终上架。
+- **活跃主线**：
+  - 唯一开发主干：`main`（历史长期平台分支已清理归位）。
+  - 唯一产品前端：`apps/web`（React 19 + TypeScript + Vite + `@fastflow/ui`）。
+  - Windows 桌面宿主：`apps/desktop`（Tauri 2 + SQLite）。默认交互形态确定为**「常驻侧边迷你 Dock + 全局快捷键呼出 + 失焦自动隐藏」**，实验性 Rust 双窗壳已完整保全于 `exp/tapnow-dock-shell`，待 Phase 1 与 `@fastflow/web` 合轨。
+  - 共享核心与服务端：`packages/*` 与 `server/api`（PostgreSQL + 本地优先同步基础）。
+- **已冻结端**：`apps/chrome-extension`、`apps/utools`、`apps/mobile`（macOS / iPadOS）当前明确冻结，不再消耗迭代精力也不进入默认构建/类型门禁，待 Windows 桌面 + Web 跑稳后再评估重启。
+- **已归档基线**：早期单文件原型及 `stitch-taskflow.css` 冻结覆盖层已迁入 `archive/prototype-v8/`，仅供交互参考，退出产品主线。
 
-## 1. 项目目标
+## 1. 产品北极星与收敛策略
 
-FastFlow 的核心不是再做一个 Todo 或 Kanban，而是提供一条统一的信息流：
+FastFlow 的核心不是再做一个孤立的 Todo 或 Kanban，而是为小团队提供一条随时可呼出、用完即隐藏的统一信息流：
 
 ```text
-自然语言捕捉 → 意图理解 → 闪念 / 任务 / 看板 / 账本 → 执行与回顾
+侧边迷你 Dock / 全局快捷键呼出 → 自然语言捕捉 → 闪念 / 待办 / 看板编排 / 小团队账本 → 失焦自动隐藏
 ```
 
-目标发布平台：
+四大核心定位：
 
-1. uTools 插件市场
-2. Chrome 扩展商店
-3. macOS 应用
-4. Microsoft Store
-5. iPadOS 应用
+1. **小团队使用**：轻量协作工作区、成员/项目清晰归属与后续云端同步。
+2. **桌面随时呼出 / 随时隐藏**：常驻侧边迷你 Dock + 全局快捷键呼出 + 失焦自动隐藏。
+3. **强大任务编排**：闪念一键转任务，待办与看板同一模型实时联动，支持多维编排与追踪。
+4. **小团队财务管理记账**：账本收支记录、分类/项目归集、月度结余与预算复盘。
 
-核心策略：一个共享的 TypeScript 业务核心、一个主要 Web UI、多个平台适配层。平台差异只放在外壳和能力适配器中，不能复制业务逻辑。
+当前平台收敛顺序：
 
-## 2. 当前基线
+1. **第一优先级（当前活跃）**：`apps/web`（唯一产品前端）+ `apps/desktop`（Windows Tauri 2 桌面端）+ `packages/*` + `server/api`。
+2. **冻结暂缓（待主线稳定后再评估）**：`apps/chrome-extension`、`apps/utools`、`apps/mobile`（macOS / iPadOS）。
 
-当前仓库是一个功能丰富的静态原型：
+核心原则：一个共享的 TypeScript 业务核心、唯一产品前端 `apps/web`、单主干 `main`。平台差异只存在于宿主外壳和能力适配器中，严禁复制业务逻辑或维护第二套视觉系统。
 
-- [snapdo-prototype-v4.html](./snapdo-prototype-v4.html)：约 3500 行，包含主要页面和交互。
-- [fastflow-v8.js](./fastflow-v8.js)：约 2000 行，包含状态、渲染、事件和业务逻辑。
-- [fastflow-v8.css](./fastflow-v8.css)：集中式样式文件。
-- [SPEC.md](./SPEC.md)：已有数据模型、功能范围和演进方向。
-- [DESIGN.md](./DESIGN.md)：已有视觉和交互设计原则。
-- 当前持久化主要依赖 `localStorage`，尚无正式工程化构建、测试、账号和同步服务。
+## 2. 历史基线归档
 
-原型文件继续保留，作为迁移期间的视觉和交互基准，不直接作为未来生产代码继续扩展。
+早期静态单文件原型及过渡皮肤已统一归档至 `archive/prototype-v8/`：
+
+- [archive/prototype-v8/snapdo-prototype-v4.html](./archive/prototype-v8/snapdo-prototype-v4.html)：早期单文件原型主入口。
+- [archive/prototype-v8/fastflow-v8.js](./archive/prototype-v8/fastflow-v8.js)：早期状态、渲染与交互逻辑。
+- [archive/prototype-v8/fastflow-v8.css](./archive/prototype-v8/fastflow-v8.css) 与 [archive/prototype-v8/fastflow-todoist-theme.css](./archive/prototype-v8/fastflow-todoist-theme.css)：早期原型样式。
+- [archive/prototype-v8/stitch-taskflow.css](./archive/prototype-v8/stitch-taskflow.css)：早期桌面宿主冻结覆盖层。
+- [SPEC.md](./SPEC.md) 与 [DESIGN.md](./DESIGN.md)：产品规格与唯一设计系统规范。
+
+`archive/prototype-v8/` 仅供交互参考，已退出产品主线。Phase 0 期间仅由 `scripts/build-desktop-frontend.mjs` 过渡引用以保证桌面壳可编译，将在 Phase 1 合轨 `@fastflow/web` 后彻底解耦。
 
 ## 3. 目标技术架构
 
@@ -148,43 +157,57 @@ SqliteAdapter         # macOS / Windows / iPad
 
 每个实体至少具备：`id`、`createdAt`、`updatedAt`、`version`、`deviceId`。
 
-### 4.4 视觉只走一条产品轨道
+### 4.4 视觉与前端只走一条产品轨道
 
-产品视觉的唯一来源是 `DESIGN.md` 与 `@fastflow/ui`。
+产品视觉的唯一来源是 `DESIGN.md` 与 `@fastflow/ui`，唯一产品前端是 `apps/web`（React 19）。
 
-- 新界面、新组件、新强调色只进入 `apps/web`，通过 `@fastflow/ui` token 消费。
-- `apps/desktop/stitch-taskflow.css` 是 Tauri 宿主对当前原型的冻结覆盖层，不再扩展产品级视觉。
-- 原型文件只修行为，不再长出第三套皮肤。
-- 禁止再为 desktop / Chrome / web 各写一套 accent、字体或卡片语言。
+- 新界面、新组件、新强调色只进入 `apps/web` 与 `packages/ui`，统一消费 `@fastflow/ui` tokens。
+- Windows 桌面端（`apps/desktop`）将在 Phase 1 直接承载 `@fastflow/web`，并与 `exp/tapnow-dock-shell` 的 Rust 双窗壳合轨，实现「常驻侧边迷你 Dock + 全局快捷键呼出 + 失焦自动隐藏」。
+- `archive/prototype-v8/` 中的历史原型与 `stitch-taskflow.css` 已归档，仅供交互参考，禁止继续新增产品界面或第二套设计系统。
+- `apps/chrome-extension`、`apps/utools`、`apps/mobile`（macOS / iPadOS）当前冻结，禁止在主线稳定前分叉新皮肤或独立业务逻辑。
 
-## 5. 分阶段开发计划
+## 5. 四阶段收敛重构路线图
 
-### Phase 0：基线冻结与工程准备
+### Phase 0：止血整理与仓库归位（已完成）
 
-目标：让当前原型成为可对照、可回退的基线。
+目标：确立唯一干净主干、归档旧原型、消除假门禁、统一产品与架构口径。
 
-- 冻结当前视觉版本和主要交互。
-- 标记 `snapdo-prototype-v4.html` 为原型基线。
-- 统一产品命名为 FastFlow，清理 SnapDo 的用户可见残留。
-- 建立 Git 分支和版本策略：`main`、`develop`、`feature/*`。
-- 建立问题清单和验收清单。
+- 将本地 TapNow 双窗壳实验代码完整保全至独立实验分支 `exp/tapnow-dock-shell` 并推送远端备份。
+- 将 `codex/windows-desktop` 合入 `main` 并清理僵尸平台分支与残留工作树，回归 `main` 单主干。
+- 将旧原型三件套、`fastflow-todoist-theme.css` 与 `stitch-taskflow.css` 归档至 `archive/prototype-v8/`；清理 Chrome 扩展误入库 `.zip` 与死代码。
+- 统一 `README.md`、`DESIGN.md`、`DEVELOPMENT-PLAN.md`、`docs/PLATFORM-BOUNDARIES.md` 口径。
+- 移除虚假 `console.log` 占位脚本，对活跃轨道（`packages/*`、`server/api`、`apps/web`、`apps/desktop`）恢复真实校验门禁，合理隔离冻结端。
 
-验收标准：原型可正常打开；迁移前后核心流程有截图或录屏对照；任何迁移都可以回到原型版本。
+### Phase 1：Windows 桌面端与 `@fastflow/web` 合轨（双窗 Dock 壳）
 
-### Phase 1：Web 工程化迁移
+目标：终结原型/React 双轨并行，让 Windows 桌面端直接运行唯一产品前端 `apps/web`。
 
-目标：从单文件原型变成可维护的正式前端。
+- 从 `exp/tapnow-dock-shell` 提取并收敛 Rust 双窗壳逻辑（常驻侧边迷你 Dock + 主工作区浮窗 + 全局快捷键呼出 + 失焦自动隐藏）。
+- 切换 `apps/desktop` 构建链加载 `@fastflow/web`，移除对 `archive/prototype-v8/` 的过渡构建依赖。
+- 打通桌面 SQLite 持久化桥接与 `packages/storage` 抽象，确保桌面与 Web 共享同一数据模型。
 
-- 创建 Vite + React + TypeScript 项目。
-- 设置 TypeScript strict、ESLint、Prettier。
-- 拆分 App Shell、导航、捕捉、闪念、Todo、Kanban、Ledger、Settings。
-- 先迁移共享样式和设计 Token，再迁移页面。
-- 建立领域类型，不允许继续使用无约束的大型 `S` 对象。
-- 将所有 localStorage 访问收敛到 Storage 层。
+### Phase 2：核心业务闭环补齐（强大任务编排 + 小团队财务记账）
 
-验收标准：核心页面可运行；功能与原型一致；生产代码不再依赖单个 3500 行 HTML 文件。
+目标：在统一的 `apps/web` + `apps/desktop` 上把四大核心能力做到日常可用、数据可靠。
 
-### Phase 2：数据层与测试基础
+- 补齐闪念、待办、多列看板编排与小团队账本记账（收支、分类、项目维度、月度结余与统计）的完整交互与领域模型。
+- 完善离线存储、schema 校验、导入/导出备份恢复，以及覆盖核心流程的单元与 E2E 测试。
+
+### Phase 3：AI 自然语言捕捉、小团队账号与云端同步
+
+目标：升级自然语言意图解析，并打通小团队多设备数据同步与权限边界。
+
+- 将离线规则 Intent Parser 与可选服务端 LLM Parser 接入统一结构化动作确认流。
+- 完善 `server/api` 持久化会话、PostgreSQL 仓储、团队工作区成员权限与本地优先 outbox 增量同步。
+- 跑稳 Windows 桌面端 + Web 端后，再按实际收益评估是否重启已冻结的 `apps/chrome-extension`、`apps/utools`、`apps/mobile`（macOS / iPadOS）。
+
+---
+
+## 历史参考：早期多平台拆分说明（归档备查）
+
+> 以下章节为早期多平台探索期记录，保留供后续阶段参考；凡与上方「四阶段收敛重构路线图」及冻结策略冲突之处，均以上方收敛方案为准。
+
+### 早期阶段参考：数据层与测试基础
 
 目标：解决数据可靠性和回归风险。
 

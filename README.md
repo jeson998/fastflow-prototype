@@ -1,75 +1,57 @@
 # 快流 FastFlow
 
-PC 优先的效率工具高保真交互原型：用快捷键呼出窗口，用一句话接住信息，再流向闪念、待办、看板或账本。
+面向小团队的桌面优先效率工具：一条统一信息流串联 **闪念 → 待办 → 看板 → 账本**。
 
-> **当前状态：已定稿的浏览器原型（FastFlow v8，schemaVersion 12）**
->
-> 可完整体验核心流程；不是可安装的桌面应用，也没有真实后端同步。
+## 产品北极星
 
-> 工程化迁移已启动：新的 React + TypeScript 基础工程位于 `apps/web`，原型仍是当前功能与视觉基线。
+- **小团队使用**：聚焦小团队日常协作，工作区、成员与项目边界清晰。
+- **桌面随时呼出 / 随时隐藏**：Windows 桌面端默认形态为**常驻侧边迷你 Dock + 全局快捷键呼出 + 失焦自动隐藏**，不打断当前工作流。
+- **强大任务编排**：自然语言捕捉进入闪念，一键流向待办与多列看板，支持优先级、项目、负责人与连续溯源。
+- **小团队财务管理记账**：内置账本视图，记录收支明细、分类与项目成本，支持月度结余与统计复盘。
 
-## 如何打开
+## 仓库与工程主线
 
-无需构建，直接打开：
+- **唯一开发主干**：`main`（采用短周期特性分支合入 `main`，不再维护长期平台分支）。
+- **唯一产品前端**：`apps/web`（React 19 + TypeScript + Vite + `@fastflow/ui` + `DESIGN.md` tokens）。
+- **Windows 桌面端（活跃轨道）**：`apps/desktop`（Tauri 2 + Rust + SQLite）。Phase 0 期间保留过渡构建脚本确保可编译；Phase 1 将结合实验分支 `exp/tapnow-dock-shell` 的 Rust 双窗壳能力与 `@fastflow/web` 正式合轨。
+- **共享核心与服务端（活跃轨道）**：`packages/*`（领域模型、业务用例、存储抽象、同步协议、AI 解析、`@fastflow/ui`）与 `server/api`（TypeScript API + PostgreSQL）。
+- **当前冻结端**：`apps/chrome-extension`、`apps/utools`、`apps/mobile`（macOS / iPadOS）已明确冻结，不纳入默认构建与检查门禁，待 Windows 桌面端 + Web 端跑稳后再评估重启。
+- **历史原型归档**：旧版单文件原型（FastFlow v8）与冻结皮肤已归档至 `archive/prototype-v8/`，仅供交互参考，已退出产品主线。
 
-```text
-snapdo-prototype-v4.html
-```
+## 快速开始
 
-建议使用本地静态服务，避免浏览器对 `file://` 的限制：
-
-```bash
-python -m http.server 8080
-```
-
-然后访问 `http://localhost:8080/snapdo-prototype-v4.html`。
-
-## 工程化 Web 基础版
-
-需要 Node.js 22+。首次安装依赖后启动：
+需要 Node.js 22+（如需编译桌面端 Rust 壳，另需 Rust stable 与 Visual Studio Build Tools C++ 工作负载）：
 
 ```bash
 npm install
 npm run dev
 ```
 
-基础版目前已完成“创建任务 → 浏览器本地保存 → 重启后恢复”的最小闭环。验证命令：
+常用验证命令（全部针对活跃轨道执行真实校验）：
 
 ```bash
-npm test
 npm run typecheck
-npm run build
 npm run lint
+npm run format:check
+npm test
+npm run build
+npm run check:desktop-rust
 ```
 
-## 保留文件
+## 目录总览
 
-| 路径                            | 说明                                 |
-| ------------------------------- | ------------------------------------ |
-| `snapdo-prototype-v4.html`      | 主原型入口                           |
-| `fastflow-v8.js`                | 交互逻辑、数据模型与本地持久化       |
-| `fastflow-v8.css`               | 视觉样式与响应式布局                 |
-| `assets/fastflow-voice-orb.png` | 语音球静态资源                       |
-| `SPEC.md`                       | 产品规格与验收标准                   |
-| `DESIGN.md`                     | 设计系统与视觉规则                   |
-| `ARCHIVE.md`                    | 历史产物清单与 Git 恢复说明          |
-| `DEVELOPMENT-PLAN.md`           | 多平台工程化迁移计划与里程碑         |
-| `apps/web`                      | React + TypeScript + Vite Web 基础版 |
-| `packages/*`                    | 共享领域、业务、存储与平台接口       |
-
-## 已实现范围
-
-- 浮窗壳、浅色/深色主题、拖拽缩放
-- 闪念、待办、看板、账本四个核心视图及其联动
-- 标签与优先级颜色关联、预算与统计、语音球、快捷键演示
-- 设置页中的模块、成员、项目、导入导出与本地存储
-
-## 原型边界
-
-当前仍未包含 Electron/Tauri 桌面壳、系统级全局快捷键、真实网络同步、鉴权、系统通知、构建流水线和正式 TypeScript 工程拆分。详情与验收标准见 `SPEC.md`。
-
-## 快捷键
-
-`Ctrl + Shift + Space` 显示/隐藏浮窗；`Ctrl + Alt + Space` 呼出语音球；`Ctrl / Alt + 1–4` 切换四个视图；`Ctrl + K` 搜索；`Ctrl + ,` 设置；`Enter` 提交；`Esc` 按层级关闭。
-
-历史设计稿、截图和旧原型已从工作区清理，清单及恢复方式见 `ARCHIVE.md`。
+| 路径                          | 状态     | 说明                                                                 |
+| ----------------------------- | -------- | -------------------------------------------------------------------- |
+| `apps/web`                    | 活跃主线 | 唯一产品前端（React 19 + `@fastflow/ui` + `DESIGN.md` tokens）       |
+| `apps/desktop`                | 活跃主线 | Windows Tauri 2 桌面宿主（Phase 1 合轨 `@fastflow/web` 与双窗 Dock） |
+| `packages/*`                  | 活跃主线 | 共享领域、用例、存储、同步、AI 解析、平台抽象与设计 Token            |
+| `server/api`                  | 活跃主线 | 认证、工作区、同步 API 与 PostgreSQL 迁移                            |
+| `apps/chrome-extension`       | 已冻结   | Chrome 扩展壳，待 Windows 桌面 + Web 跑稳后再评估重启                |
+| `apps/utools`                 | 已冻结   | uTools 插件壳，待 Windows 桌面 + Web 跑稳后再评估重启                |
+| `apps/mobile`                 | 已冻结   | macOS / iPadOS 移动壳配置，待 Windows 桌面 + Web 跑稳后再评估重启    |
+| `archive/prototype-v8/`       | 已归档   | 历史 v8 原型与旧皮肤，仅供交互参考                                   |
+| `DESIGN.md`                   | 核心规范 | 唯一视觉与交互设计系统                                               |
+| `DEVELOPMENT-PLAN.md`         | 核心规范 | 四阶段收敛重构与演进路线图                                           |
+| `docs/PLATFORM-BOUNDARIES.md` | 核心规范 | 单主干策略与各平台目录边界                                           |
+| `SPEC.md`                     | 参考规格 | 产品功能规格与历史验收基线                                           |
+| `ARCHIVE.md`                  | 参考记录 | 更早历史设计稿与 Git 恢复说明                                        |

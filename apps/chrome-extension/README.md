@@ -1,4 +1,6 @@
-# FastFlow Chrome 扩展
+# FastFlow Chrome 扩展（已冻结）
+
+> **状态：已冻结（Frozen）**。本端已从默认构建与检查门禁中隔离，待 Windows 桌面端（`apps/desktop`）与 Web 主线（`apps/web`）稳定后再评估重启。如需手动运行历史原型打包，可执行 `npm run build:frozen --workspace=@fastflow/chrome-extension`。
 
 在 Chrome 的 `chrome://extensions` 启用开发者模式后，选择“加载已解压的扩展程序”，并选择本目录。
 
