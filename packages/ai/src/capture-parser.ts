@@ -1,4 +1,4 @@
-import type { BillDirection, TaskPriority } from "@fastflow/domain";
+import type { BillDirection, TaskPriority, TaskRecurrence } from "@fastflow/domain";
 
 export type CaptureKind = "task" | "note" | "bill" | "mixed" | "command" | "unknown";
 export interface CaptureCandidate {
@@ -16,7 +16,11 @@ export interface CaptureResult {
   projectQuery: string | null;
   assigneeQuery: string | null;
   priority: TaskPriority;
+  startDateText: string | null;
   dueText: string | null;
+  estimateHours: number | null;
+  isMilestone: boolean;
+  recurrence: TaskRecurrence | null;
   amount: number | null;
   direction: BillDirection | null;
   category: string | null;
@@ -120,6 +124,10 @@ const C = {
 
 const BILL_CATEGORY_CUES: readonly string[] = [...C.food, ...C.transport, ...C.service, ...C.tool];
 
+function pad2(value: string | number): string {
+  return String(Number(value)).padStart(2, "0");
+}
+
 function normalize(input: string): string {
   return input
     .normalize("NFKC")
@@ -178,6 +186,14 @@ function maskNonAmountNumbers(input: string): string {
   const mask = (segment: string) => " ".repeat(segment.length);
   return (
     input
+      // Mask estimate hours (~2h, ~1.5h, ~4小时, ~1天)
+      .replace(/~\s*\d+(?:\.\d+)?\s*(?:hrs?|hours?|h|\u5c0f\u65f6|\u5929)/gi, mask)
+      // Mask date ranges (12月1日-12月5日, 12-01~12-05, 12/01~12/05)
+      .replace(
+        /(?:\^)?\d{1,2}\u6708\d{1,2}[\u65e5\u53f7]?\s*(?:-|~|\uff5e|\u81f3|\u5230)\s*\d{1,2}\u6708\d{1,2}[\u65e5\u53f7]?/g,
+        mask,
+      )
+      .replace(/(?:\^)?\d{1,2}[-/]\d{1,2}\s*(?:~|\uff5e|\u81f3|\u5230)\s*\d{1,2}[-/]\d{1,2}/g, mask)
       // Mask metadata tokens (#project, @member, ^dueDate) so numbers in tags/dates never leak
       .replace(/[#@^][^\s#@!^,;]+/g, mask)
       // Mask ISO/slash/dash dates such as 2026-11-28, 2026/11/28, 11-28, 11/28
@@ -238,8 +254,54 @@ function extractAmount(
   };
 }
 
+function extractDateRange(input: string): { startDateText: string; dueText: string; raw: string } | null {
+  const cnRange = input.match(
+    /(?:\^)?(\d{1,2})\u6708(\d{1,2})[\u65e5\u53f7]?\s*(?:-|~|\uff5e|\u81f3|\u5230)\s*(\d{1,2})\u6708(\d{1,2})[\u65e5\u53f7]?/,
+  );
+  if (cnRange) {
+    return {
+      startDateText: `${pad2(cnRange[1]!)}-${pad2(cnRange[2]!)}`,
+      dueText: `${pad2(cnRange[3]!)}-${pad2(cnRange[4]!)}`,
+      raw: cnRange[0],
+    };
+  }
+  const numRange = input.match(/(?:\^)?(\d{1,2})[-/](\d{1,2})\s*(?:~|\uff5e|\u81f3|\u5230)\s*(\d{1,2})[-/](\d{1,2})/);
+  if (numRange) {
+    return {
+      startDateText: `${pad2(numRange[1]!)}-${pad2(numRange[2]!)}`,
+      dueText: `${pad2(numRange[3]!)}-${pad2(numRange[4]!)}`,
+      raw: numRange[0],
+    };
+  }
+  return null;
+}
+
+function extractEstimateHours(input: string): { hours: number; raw: string } | null {
+  const match = input.match(/~\s*(\d+(?:\.\d+)?)\s*(hrs?|hours?|h|\u5c0f\u65f6|\u5929)/i);
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const unit = (match[2] ?? "").toLowerCase();
+  const hours = unit === "\u5929" ? Math.round(value * 8 * 10) / 10 : Math.round(value * 10) / 10;
+  return { hours, raw: match[0] };
+}
+
+function extractRecurrence(input: string): { recurrence: TaskRecurrence; keyword: string } | null {
+  if (input.includes("\u6bcf\u5929"))
+    return { recurrence: { frequency: "daily", interval: 1 }, keyword: "\u6bcf\u5929" };
+  if (input.includes("\u6bcf\u5468"))
+    return { recurrence: { frequency: "weekly", interval: 1 }, keyword: "\u6bcf\u5468" };
+  if (input.includes("\u6bcf\u6708"))
+    return { recurrence: { frequency: "monthly", interval: 1 }, keyword: "\u6bcf\u6708" };
+  return null;
+}
+
 function metadata(input: string) {
-  const projectQuery = input.match(/#([^\s#@!^,;]+)/)?.[1] ?? null;
+  const tags = [...input.matchAll(/(?:^|\s)#([^\s#@!^,;]+)/g)]
+    .map((match) => match[1])
+    .filter((tag): tag is string => Boolean(tag));
+  const isMilestone = tags.includes("\u91cc\u7a0b\u7891") || /(?:^|\s)\u91cc\u7a0b\u7891\s*[:\uff1a]/.test(input);
+  const projectQuery = tags.find((tag) => tag !== "\u91cc\u7a0b\u7891") ?? null;
   const assigneeQuery = input.match(/@([^\s#@!^,;]+)/)?.[1] ?? null;
   const priorityWord = input.match(/!(\u9ad8|\u4e2d|\u4f4e|\u7d27\u6025|\u91cd\u8981)/)?.[1];
   const priority: TaskPriority =
@@ -250,16 +312,43 @@ function metadata(input: string) {
         : priorityWord === "\u4f4e"
           ? "low"
           : null;
-  const dueText = input.match(/\^([^\s#@!^,;]+)/)?.[1] ?? null;
-  const tags = [...input.matchAll(/(?:^|\s)#([^\s#@!^,;]+)/g)]
-    .map((match) => match[1])
-    .filter((tag): tag is string => Boolean(tag));
-  return { projectQuery, assigneeQuery, priority, dueText, tags };
+  const dateRange = extractDateRange(input);
+  const dueText = dateRange ? dateRange.dueText : (input.match(/\^([^\s#@!^,;]+)/)?.[1] ?? null);
+  const startDateText = dateRange ? dateRange.startDateText : null;
+  const estimate = extractEstimateHours(input);
+  const recurrenceInfo = extractRecurrence(input);
+
+  return {
+    projectQuery,
+    assigneeQuery,
+    priority,
+    startDateText,
+    dueText,
+    dateRangeRaw: dateRange?.raw ?? null,
+    estimateHours: estimate?.hours ?? null,
+    estimateRaw: estimate?.raw ?? null,
+    isMilestone,
+    recurrence: recurrenceInfo?.recurrence ?? null,
+    recurrenceKeyword: recurrenceInfo?.keyword ?? null,
+    tags: tags.filter((tag) => tag !== "\u91cc\u7a0b\u7891"),
+  };
 }
 
-function cleanTitle(input: string, amountRaw: string | null, stripStandaloneReimburse: boolean): string {
+function cleanTitle(
+  input: string,
+  amountRaw: string | null,
+  stripStandaloneReimburse: boolean,
+  options: {
+    dateRangeRaw: string | null;
+    estimateRaw: string | null;
+    isMilestone: boolean;
+    recurrenceKeyword: string | null;
+  },
+): string {
   let cleaned = input
     .replace(amountRaw ?? /(?!x)x/, " ")
+    .replace(options.dateRangeRaw ?? /(?!x)x/, " ")
+    .replace(options.estimateRaw ?? /(?!x)x/, " ")
     .replace(/#[^\s#@!^,;]+/g, "")
     .replace(/@[^\s#@!^,;]+/g, "")
     .replace(/!(\u9ad8|\u4e2d|\u4f4e|\u7d27\u6025|\u91cd\u8981)/g, "")
@@ -267,7 +356,21 @@ function cleanTitle(input: string, amountRaw: string | null, stripStandaloneReim
     .replace(
       /^(\u82b1\u4e86|\u82b1\u8d39|\u652f\u4ed8\u4e86|\u4ed8\u6b3e|\u652f\u51fa|\u6536\u5165|\u6536\u5230|\u5230\u8d26)\s*/g,
       "",
-    )
+    );
+
+  if (options.isMilestone) {
+    cleaned = cleaned.replace(/(?:^|\s)\u91cc\u7a0b\u7891\s*[:\uff1a]\s*/g, " ");
+  }
+
+  if (options.recurrenceKeyword) {
+    const standalone = cleaned
+      .replace(new RegExp(`(?:^|\\s)${options.recurrenceKeyword}(?=\\s|$)`, "g"), " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (standalone) cleaned = standalone;
+  }
+
+  cleaned = cleaned
     .replace(/\s+/g, " ")
     .replace(/^[,;.\u3001]\s*|[,;.\u3001]\s*$/g, "")
     .trim();
@@ -295,7 +398,12 @@ function segmentResult(rawText: string): CaptureResult {
   const input = normalize(rawText);
   const meta = metadata(input);
   const amount = extractAmount(input);
-  const title = cleanTitle(input, amount?.raw ?? null, Boolean(amount?.reimbursable));
+  const title = cleanTitle(input, amount?.raw ?? null, Boolean(amount?.reimbursable), {
+    dateRangeRaw: meta.dateRangeRaw,
+    estimateRaw: meta.estimateRaw,
+    isMilestone: meta.isMilestone,
+    recurrenceKeyword: meta.recurrenceKeyword,
+  });
   const billScore = amount
     ? 5 +
       C.bill.filter((cue) => input.includes(cue)).length +
@@ -305,6 +413,10 @@ function segmentResult(rawText: string): CaptureResult {
     C.task.filter((cue) => input.includes(cue)).length +
     (meta.priority ? 1 : 0) +
     (meta.dueText ? 1 : 0) +
+    (meta.startDateText ? 1 : 0) +
+    (meta.estimateHours !== null ? 1 : 0) +
+    (meta.isMilestone ? 1 : 0) +
+    (meta.recurrence ? 1 : 0) +
     (meta.projectQuery || meta.assigneeQuery ? 1 : 0);
   const noteScore =
     C.note.filter((cue) => input.includes(cue)).length + (input.includes("\u8bb0\u5f55\u4e00\u4e0b") ? 1 : 0);
@@ -315,8 +427,15 @@ function segmentResult(rawText: string): CaptureResult {
   ].sort((a, b) => b.score - a.score);
   const first = scores[0] ?? { kind: "task" as const, score: 0 };
   const second = scores[1] ?? { kind: "note" as const, score: 0 };
+  const hasTaskMetadata =
+    Boolean(meta.priority) ||
+    Boolean(meta.dueText) ||
+    Boolean(meta.startDateText) ||
+    meta.estimateHours !== null ||
+    meta.isMilestone ||
+    Boolean(meta.recurrence);
   const winner =
-    noteScore > 0 && !amount && !C.task.some((cue) => input.includes(cue)) && !meta.priority && !meta.dueText
+    noteScore > 0 && !amount && !C.task.some((cue) => input.includes(cue)) && !hasTaskMetadata
       ? "note"
       : first.score > 0
         ? first.kind
@@ -352,7 +471,11 @@ function segmentResult(rawText: string): CaptureResult {
     projectQuery: meta.projectQuery,
     assigneeQuery: meta.assigneeQuery,
     priority: meta.priority,
+    startDateText: meta.startDateText,
     dueText: meta.dueText,
+    estimateHours: meta.estimateHours,
+    isMilestone: meta.isMilestone,
+    recurrence: meta.recurrence,
     amount: amount?.amount ?? null,
     direction: amount?.direction ?? null,
     category: amount ? guessBillCategory(title, amount.direction) : null,
@@ -376,8 +499,28 @@ export function parseCapture(input: string): CaptureResult | null {
       confidence: 0.99,
       needsConfirmation: false,
     };
-  const parts = normalize(rawText)
-    .split(/[,;.]+|(?:\u7136\u540e|\u5e76\u4e14|\u63a5\u7740|\u53e6\u5916)/)
+
+  const normalized = normalize(rawText);
+  if (normalized.includes(";")) {
+    const clauses = normalized
+      .split(/;+/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (clauses.length > 1) {
+      const components = clauses.map(segmentResult);
+      return {
+        ...(components[0] as CaptureResult),
+        kind: "mixed",
+        title: rawText,
+        components,
+        needsConfirmation: false,
+        confidence: 0.92,
+      };
+    }
+  }
+
+  const parts = normalized
+    .split(/(?:[,;]+|(?<!\d)\.(?!\d)|(?:\u7136\u540e|\u5e76\u4e14|\u63a5\u7740|\u53e6\u5916))/)
     .map((part) => part.trim())
     .filter(Boolean);
   const components = parts.length > 1 ? parts.map(segmentResult) : [];

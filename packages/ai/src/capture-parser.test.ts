@@ -123,4 +123,119 @@ describe("parseCapture", () => {
   it("根据语义推断账单分类", () => {
     expect(guessBillCategory("云服务器续费", "out")).toBe("服务费");
   });
+
+  it("解析工时估算（~2h / ~1.5h / ~4小时 / ~1天）且不误判金额", () => {
+    expect(parseCapture("重构排期视图 ~2h #快流核心")).toMatchObject({
+      kind: "task",
+      title: "重构排期视图",
+      estimateHours: 2,
+      projectQuery: "快流核心",
+      amount: null,
+    });
+    expect(parseCapture("核对月度报销单 ~1.5h #财务")).toMatchObject({
+      kind: "task",
+      title: "核对月度报销单",
+      estimateHours: 1.5,
+      projectQuery: "财务",
+      amount: null,
+    });
+    expect(parseCapture("完成客户端打包验证 ~4小时 @陈明")).toMatchObject({
+      kind: "task",
+      title: "完成客户端打包验证",
+      estimateHours: 4,
+      assigneeQuery: "陈明",
+      amount: null,
+    });
+    expect(parseCapture("官网视觉改版联调 ~1天 #品牌官网")).toMatchObject({
+      kind: "task",
+      title: "官网视觉改版联调",
+      estimateHours: 8,
+      projectQuery: "品牌官网",
+      amount: null,
+    });
+  });
+
+  it("解析周期重复规则（每天 / 每周 / 每月）", () => {
+    expect(parseCapture("每天 晨会同步 ~0.5h")).toMatchObject({
+      kind: "task",
+      title: "晨会同步",
+      estimateHours: 0.5,
+      recurrence: { frequency: "daily", interval: 1 },
+      amount: null,
+    });
+    expect(parseCapture("每周 核对团队报销单 #客户交付")).toMatchObject({
+      kind: "task",
+      title: "核对团队报销单",
+      recurrence: { frequency: "weekly", interval: 1 },
+      amount: null,
+    });
+    expect(parseCapture("每月 财务对账归档 ~2h #快流核心")).toMatchObject({
+      kind: "task",
+      title: "财务对账归档",
+      estimateHours: 2,
+      recurrence: { frequency: "monthly", interval: 1 },
+      amount: null,
+    });
+  });
+
+  it("解析里程碑标记（#里程碑 与 里程碑:）且不覆盖项目标签", () => {
+    expect(parseCapture("v1.0 正式发布验收 #快流核心 #里程碑 ~2h")).toMatchObject({
+      kind: "task",
+      title: "v1.0 正式发布验收",
+      projectQuery: "快流核心",
+      isMilestone: true,
+      estimateHours: 2,
+      amount: null,
+    });
+    expect(parseCapture("里程碑：Q4 客户交付验收 #客户交付")).toMatchObject({
+      kind: "task",
+      title: "Q4 客户交付验收",
+      projectQuery: "客户交付",
+      isMilestone: true,
+      amount: null,
+    });
+  });
+
+  it("解析起止排期区间（12月1日-12月5日 / 12-01~12-05）且不误判金额", () => {
+    expect(parseCapture("完成排期时间轴开发 12月1日-12月5日 ~1天 #快流核心")).toMatchObject({
+      kind: "task",
+      title: "完成排期时间轴开发",
+      startDateText: "12-01",
+      dueText: "12-05",
+      estimateHours: 8,
+      projectQuery: "快流核心",
+      amount: null,
+    });
+    expect(parseCapture("报销凭证审计 12-01~12-05 #客户交付")).toMatchObject({
+      kind: "task",
+      title: "报销凭证审计",
+      startDateText: "12-01",
+      dueText: "12-05",
+      projectQuery: "客户交付",
+      amount: null,
+    });
+  });
+
+  it("支持中英文分号一次拆解多条任务", () => {
+    const result = parseCapture("整理发布清单 ~1h #快流核心；执行冒烟回归 ~2h @陈明; 里程碑：正式发版 #里程碑");
+    expect(result?.kind).toBe("mixed");
+    expect(result?.components).toHaveLength(3);
+    expect(result?.components[0]).toMatchObject({
+      kind: "task",
+      title: "整理发布清单",
+      estimateHours: 1,
+      projectQuery: "快流核心",
+    });
+    expect(result?.components[1]).toMatchObject({
+      kind: "task",
+      title: "执行冒烟回归",
+      estimateHours: 2,
+      assigneeQuery: "陈明",
+    });
+    expect(result?.components[2]).toMatchObject({
+      kind: "task",
+      title: "正式发版",
+      isMilestone: true,
+    });
+  });
 });

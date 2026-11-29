@@ -35,6 +35,15 @@ export async function createTask(input: CreateTaskInput, dependencies: CreateTas
     updatedAt: now,
     version: 1,
     deviceId: dependencies.deviceId ?? null,
+    ...(input.startDate !== undefined ? { startDate: input.startDate } : {}),
+    ...(input.estimateHours !== undefined ? { estimateHours: input.estimateHours } : {}),
+    ...(input.isMilestone !== undefined ? { isMilestone: input.isMilestone } : {}),
+    ...(input.recurrence !== undefined ? { recurrence: input.recurrence } : {}),
+    ...(input.blockedByIds !== undefined ? { blockedByIds: input.blockedByIds } : {}),
+    ...(input.subtasks !== undefined ? { subtasks: input.subtasks } : {}),
+    ...(input.comments !== undefined ? { comments: input.comments } : {}),
+    ...(input.sourceNoteId !== undefined ? { sourceNoteId: input.sourceNoteId } : {}),
+    ...(input.summary !== undefined ? { summary: input.summary } : {}),
   };
 
   await dependencies.taskRepository.save(task);

@@ -168,6 +168,18 @@ describe("SQLite repositories", () => {
       subtasks: [{ id: "st-1", title: "开启 WAL 模式", done: true }],
       blockedByIds: ["task-0"],
       startDate: "2026-11-29",
+      estimateHours: 6,
+      isMilestone: true,
+      recurrence: { frequency: "weekly", interval: 1 },
+      comments: [
+        {
+          id: "cmt-1",
+          authorId: "me",
+          authorName: "林致远",
+          content: "已完成桌面端 WAL 验证",
+          createdAt: "2026-11-29T01:02:00.000Z",
+        },
+      ],
       sourceNoteId: "note-1",
       summary: "确保重启后全部看板与扩展字段不丢失",
     };
