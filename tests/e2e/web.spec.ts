@@ -332,3 +332,183 @@ test("syncs task and reimbursable bill across two browser clients via live Fasti
     await api.close();
   }
 });
+
+test("Phase 2 orchestration: schedule timeline, workload, batch ops + Ctrl+Z undo, templates, WIP, and inspector cycle guard", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(msg.text());
+  });
+  page.on("pageerror", (err) => errors.push(err.message));
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+
+  // 1. Verify 5 TopBar tabs including 排期
+  const topNav = page.locator(".ff-topbar-nav");
+  await expect(topNav.getByRole("button", { name: "待办", exact: true })).toBeVisible();
+  await expect(topNav.getByRole("button", { name: "看板", exact: true })).toBeVisible();
+  await expect(topNav.getByRole("button", { name: "排期", exact: true })).toBeVisible();
+  await expect(topNav.getByRole("button", { name: "闪念", exact: true })).toBeVisible();
+  await expect(topNav.getByRole("button", { name: "账本", exact: true })).toBeVisible();
+
+  // 2. Semicolon multi-clause natural language capture with estimate, range, milestone
+  const captureInput = page.getByLabel("全局自然语言捕获");
+  await captureInput.fill("撰写接口文档 ~1.5h 12-01~12-03 #快流核心；里程碑：灰度上线验收 ~2h #快流核心 #里程碑");
+  await expect(page.getByRole("region", { name: "捕获解析预览" })).toContainText("批量拆分为 2 条记录");
+  await captureInput.press("Enter");
+  await page.getByRole("tab", { name: "全部" }).click();
+  await expect(page.getByText("撰写接口文档", { exact: true })).toBeVisible();
+  await expect(page.getByText("灰度上线验收", { exact: true })).toBeVisible();
+
+  // 3. Tasks smart sort + multi-select batch orchestration + Ctrl+Z Undo
+  await page.getByLabel("任务排序方式").click();
+  await page.getByRole("menuitemradio", { name: "按工时" }).click();
+  await expect(page.getByLabel("任务排序方式")).toContainText("按工时");
+
+  await page.getByLabel("选择任务 撰写接口文档").click();
+  await page.getByLabel("选择任务 灰度上线验收").click();
+  const batchBar = page.getByRole("region", { name: "批量编排工具条" });
+  await expect(batchBar).toBeVisible();
+  await expect(batchBar).toContainText("已选 2 项");
+
+  await batchBar.getByRole("button", { name: "删除" }).click();
+  await expect(page.getByText("撰写接口文档", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("灰度上线验收", { exact: true })).toHaveCount(0);
+
+  // Undo batch deletion via Ctrl+Z
+  await page.keyboard.press("Control+z");
+  await expect(page.getByText("撰写接口文档", { exact: true })).toBeVisible();
+  await expect(page.getByText("灰度上线验收", { exact: true })).toBeVisible();
+
+  // 4. Recurring task completion auto-generates next occurrence, undoable with Ctrl+Z
+  await expect(page.getByText("核对 11 月差旅与云资源报销凭证", { exact: true })).toHaveCount(1);
+  await page.getByLabel("完成 核对 11 月差旅与云资源报销凭证").click();
+  await expect(page.getByText("核对 11 月差旅与云资源报销凭证", { exact: true })).toHaveCount(2);
+  await page.keyboard.press("Control+z");
+  await expect(page.getByText("核对 11 月差旅与云资源报销凭证", { exact: true })).toHaveCount(1);
+
+  // 5. Inspector: dual date pickers, cycle guard, downstream tasks, recurrence, comments, save as template
+  await page.locator('[data-task-row="task-1"]').click();
+  const inspector = page.getByLabel("任务详情抽屉");
+  await expect(inspector).toBeVisible();
+  await expect(inspector.locator('input[type="date"]')).toHaveCount(0);
+
+  // Downstream blocked task is shown (task-3 depends on task-1)
+  await expect(inspector).toContainText("被此任务阻塞的下游任务");
+  await expect(inspector).toContainText("核对 11 月差旅与云资源报销凭证");
+
+  // Cycle detection: attempting to make task-1 depend on task-3 must be blocked
+  await inspector.getByLabel("搜索前置依赖任务").fill("核对 11 月");
+  await inspector.getByRole("button", { name: /\+ 核对 11 月/ }).click();
+  await expect(inspector.getByRole("alert")).toContainText("循环依赖");
+
+  // Edit start date with in-app DatePickerPopover
+  await inspector.getByLabel("开始日期", { exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "选择开始日期" })).toBeVisible();
+  await page.getByRole("button", { name: "今天" }).click();
+
+  // Set weekly recurrence & post a comment
+  await inspector.getByRole("button", { name: "每周", exact: true }).click();
+  await inspector.getByLabel("输入任务评论").fill("Phase 2 依赖防环与评论流验收通过");
+  await inspector.getByLabel("发送评论").click();
+  await expect(inspector).toContainText("Phase 2 依赖防环与评论流验收通过");
+
+  // Save current task as custom template
+  await inspector.getByLabel("存为模板").click();
+  await inspector.getByLabel("关闭详情").click();
+
+  // 6. Templates Library: verify 3 built-ins + custom template, instantiate with dependency chain, then undo
+  await page.getByRole("button", { name: "模板库" }).click();
+  const tplDialog = page.getByRole("dialog", { name: "任务编排模板库" });
+  await expect(tplDialog).toBeVisible();
+  await expect(tplDialog).toContainText("版本发布编排包");
+  await expect(tplDialog).toContainText("新客户项目启动包");
+  await expect(tplDialog).toContainText("月度财务结账与报销核销");
+  await expect(tplDialog).toContainText("完成三层财务账本报销状态流转联调");
+
+  await tplDialog.locator('[data-template-id="tpl-release-pack"]').getByRole("button", { name: "一键实例化" }).click();
+  await expect(page.getByText("正式版本发布与里程碑验收", { exact: true })).toBeVisible();
+  await page.getByText("正式版本发布与里程碑验收", { exact: true }).click();
+  await expect(page.getByLabel("任务详情抽屉")).toContainText("更新发布说明与视觉变更文档");
+  await expect(page.getByLabel("任务详情抽屉")).toContainText("灰度环境安装冒烟与回滚演练");
+  await page.getByLabel("关闭详情").click();
+
+  // Undo template instantiation atomically
+  await page.keyboard.press("Control+z");
+  await expect(page.getByText("正式版本发布与里程碑验收", { exact: true })).toHaveCount(0);
+
+  // 7. Kanban WIP limits & over-limit warning
+  await topNav.getByRole("button", { name: "看板", exact: true }).click();
+  const doingWipBtn = page.getByLabel("调整 进行中 WIP 上限");
+  await expect(doingWipBtn).toContainText("2/4");
+  await doingWipBtn.click();
+  const decWip = page.getByLabel("减少进行中WIP上限");
+  await decWip.click();
+  await decWip.click();
+  await decWip.click();
+  await expect(doingWipBtn).toContainText("超限 2/1");
+  await page.getByRole("button", { name: "完成", exact: true }).click();
+
+  // 8. Schedule View: 36px subbar, wide mode, Project & Member Workload grouping, reschedule + unscheduled drawer
+  await topNav.getByRole("button", { name: "排期", exact: true }).click();
+  await expect(page.locator(".ff-shell-frame")).toHaveClass(/is-board-wide/);
+  const schedSubbarH = await page
+    .locator(".ff-schedule-subbar")
+    .evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  expect(schedSubbarH).toBe(36);
+  await expect(page.locator('[data-schedule-group="proj:p-core"]')).toBeVisible();
+
+  // Nudge task-4 forward by 1 day and undo via toast button
+  const task4Bar = page.locator('[data-schedule-task="task-4"]');
+  await expect(task4Bar).toBeVisible();
+  await task4Bar.getByLabel(/后移1天/).click();
+  await expect(page.locator(".ff-undo-toast")).toBeVisible();
+  await page.locator(".ff-undo-toast-btn").click();
+
+  // Expand unscheduled drawer and schedule task-8 to today
+  await page.getByLabel("展开未排期任务").click();
+  const unscheduledCard = page.locator('[data-unscheduled-task="task-8"]');
+  await expect(unscheduledCard).toBeVisible();
+  await unscheduledCard.getByRole("button", { name: "排入今天" }).click();
+  await expect(page.locator('[data-schedule-task="task-8"]')).toBeVisible();
+
+  // Switch to Member Workload view and verify h / 40h indicators
+  await page.getByRole("tab", { name: "按成员负载" }).click();
+  await expect(page.locator('[data-schedule-group="member:me"]')).toContainText("/ 40h");
+  await expect(page.locator('[data-schedule-group="member:m-chen"]')).toContainText("/ 40h");
+
+  // Unslop redline audit on Schedule view
+  const audit = await page.evaluate(() => {
+    const violations: string[] = [];
+    for (const el of document.querySelectorAll<HTMLElement>("body *")) {
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      const weight = Number(style.fontWeight);
+      if (Number.isFinite(weight) && weight >= 700) violations.push(`heavy-weight:${weight}:${el.className}`);
+      if (style.backdropFilter && style.backdropFilter !== "none")
+        violations.push(`backdrop-blur:${style.backdropFilter}:${el.className}`);
+      if (style.backgroundImage && /gradient/i.test(style.backgroundImage))
+        violations.push(`gradient:${style.backgroundImage}:${el.className}`);
+      const hasDirectText = [...el.childNodes].some(
+        (node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim(),
+      );
+      if (hasDirectText && el.tagName !== "KBD" && parseFloat(style.fontSize) < 12) {
+        violations.push(`tiny-font:${style.fontSize}:${el.tagName}:${el.textContent?.trim().slice(0, 16)}`);
+      }
+    }
+    return {
+      violations,
+      selectCount: document.querySelectorAll("select").length,
+      dateInputCount: document.querySelectorAll('input[type="date"]').length,
+    };
+  });
+
+  expect(audit.violations).toEqual([]);
+  expect(audit.selectCount).toBe(0);
+  expect(audit.dateInputCount).toBe(0);
+  expect(errors).toEqual([]);
+});
