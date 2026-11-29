@@ -3,6 +3,7 @@ import type { WorkspaceView } from "../types/workspace";
 
 export type DesktopWindowRole = "dock" | "panel" | "browser";
 export type ThemePreference = "system" | ThemeMode;
+export type SyncIndicatorState = "offline" | "synced" | "syncing" | "error";
 
 export type ResizeDirection =
   "North" | "South" | "East" | "West" | "NorthEast" | "NorthWest" | "SouthEast" | "SouthWest";
@@ -13,6 +14,7 @@ export interface NativePanelState {
   panelVisible: boolean;
   pinned: boolean;
   syncConnected: boolean;
+  syncState?: SyncIndicatorState;
 }
 
 export type NativePanelCommand =
@@ -149,13 +151,27 @@ export function panelSyncState(state: {
   theme: ThemePreference;
   pinned: boolean;
   syncConnected: boolean;
+  syncState: SyncIndicatorState;
 }): Promise<unknown> {
   return invokeTauri("panel_sync_state", {
     view: state.view,
     theme: state.theme,
     pinned: state.pinned,
     syncConnected: state.syncConnected,
+    syncState: state.syncState,
   });
+}
+
+export function loadLegacyWorkspaceSnapshot(): Promise<string | null> {
+  return invokeTauri<string | null>("load_workspace_state");
+}
+
+export async function invokeTauriRequired<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const invoke = typeof window !== "undefined" ? window.__TAURI__?.core?.invoke : undefined;
+  if (!invoke) {
+    throw new Error(`Tauri runtime unavailable for command: ${cmd}`);
+  }
+  return invoke<T>(cmd, args);
 }
 
 export async function listenPanelStateChanged(handler: (state: NativePanelState) => void): Promise<() => void> {

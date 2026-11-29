@@ -15,6 +15,13 @@ export interface WorkspaceSnapshot {
   bills: Bill[];
 }
 
+export interface WorkspaceTransferStores {
+  initialize?: () => Promise<void>;
+  tasks: { list(): Promise<Task[]>; replaceAll(items: Task[]): Promise<void> };
+  notes: { list(): Promise<Note[]>; replaceAll(items: Note[]): Promise<void> };
+  bills: { list(): Promise<Bill[]>; replaceAll(items: Bill[]): Promise<void> };
+}
+
 export class WorkspaceSnapshotValidationError extends Error {
   constructor(message: string) {
     super(message);
@@ -31,17 +38,27 @@ function validateRecords(value: unknown, label: string): asserts value is { id: 
   }
 }
 
-export async function exportWorkspace(): Promise<WorkspaceSnapshot> {
-  await initializeIndexedDbStorage();
-  const [tasks, notes, bills] = await Promise.all([
-    new IndexedDbTaskRepository().list(),
-    new IndexedDbNoteRepository().list(),
-    new IndexedDbBillRepository().list(),
-  ]);
+function defaultIndexedDbStores(): WorkspaceTransferStores {
+  return {
+    initialize: initializeIndexedDbStorage,
+    tasks: new IndexedDbTaskRepository(),
+    notes: new IndexedDbNoteRepository(),
+    bills: new IndexedDbBillRepository(),
+  };
+}
+
+export async function exportWorkspace(
+  stores: WorkspaceTransferStores = defaultIndexedDbStores(),
+): Promise<WorkspaceSnapshot> {
+  if (stores.initialize) await stores.initialize();
+  const [tasks, notes, bills] = await Promise.all([stores.tasks.list(), stores.notes.list(), stores.bills.list()]);
   return { format: "fastflow-workspace", version: 1, exportedAt: new Date().toISOString(), tasks, notes, bills };
 }
 
-export async function importWorkspace(value: unknown): Promise<void> {
+export async function importWorkspace(
+  value: unknown,
+  stores: WorkspaceTransferStores = defaultIndexedDbStores(),
+): Promise<void> {
   if (!isRecord(value) || value.format !== "fastflow-workspace" || value.version !== 1) {
     throw new WorkspaceSnapshotValidationError("不是可识别的 FastFlow 备份文件");
   }
@@ -49,10 +66,10 @@ export async function importWorkspace(value: unknown): Promise<void> {
   validateRecords(value.notes, "闪念");
   validateRecords(value.bills, "账本");
 
-  await initializeIndexedDbStorage();
+  if (stores.initialize) await stores.initialize();
   await Promise.all([
-    new IndexedDbTaskRepository().replaceAll(value.tasks as Task[]),
-    new IndexedDbNoteRepository().replaceAll(value.notes as Note[]),
-    new IndexedDbBillRepository().replaceAll(value.bills as Bill[]),
+    stores.tasks.replaceAll(value.tasks as Task[]),
+    stores.notes.replaceAll(value.notes as Note[]),
+    stores.bills.replaceAll(value.bills as Bill[]),
   ]);
 }

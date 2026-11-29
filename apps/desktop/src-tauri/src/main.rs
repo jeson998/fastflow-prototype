@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use rusqlite::{params, params_from_iter, types::{Value as SqlValue, ValueRef}, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs,
@@ -27,7 +27,16 @@ const KANBAN_DEFAULT_SIZE: (f64, f64) = (1180.0, 680.0);
 const DOCK_OPTICAL_OVERLAP_PX: f64 = -12.0;
 
 struct AppState {
+    #[allow(dead_code)]
     database_path: PathBuf,
+    db: Mutex<Connection>,
+}
+
+#[derive(Deserialize)]
+struct SqlStatement {
+    sql: String,
+    #[serde(default)]
+    params: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Serialize)]
@@ -38,6 +47,7 @@ struct PanelStatePayload {
     panel_visible: bool,
     pinned: bool,
     sync_connected: bool,
+    sync_state: String,
 }
 
 struct ShellState {
@@ -46,6 +56,7 @@ struct ShellState {
     panel_visible: AtomicBool,
     pinned: AtomicBool,
     sync_connected: AtomicBool,
+    sync_state: Mutex<String>,
     dock_visible: AtomicBool,
     user_positioned: AtomicBool,
     size_group: Mutex<String>,
@@ -68,6 +79,7 @@ impl ShellState {
             panel_visible: AtomicBool::new(true),
             pinned: AtomicBool::new(false),
             sync_connected: AtomicBool::new(false),
+            sync_state: Mutex::new("offline".to_string()),
             dock_visible: AtomicBool::new(true),
             user_positioned: AtomicBool::new(false),
             size_group: Mutex::new("workspace".to_string()),
@@ -87,6 +99,7 @@ impl ShellState {
             panel_visible: self.panel_visible.load(Ordering::SeqCst),
             pinned: self.pinned.load(Ordering::SeqCst),
             sync_connected: self.sync_connected.load(Ordering::SeqCst),
+            sync_state: self.sync_state.lock().unwrap().clone(),
         }
     }
 }
@@ -94,17 +107,159 @@ impl ShellState {
 fn open_database(path: &Path) -> Result<Connection, String> {
     let connection = Connection::open(path).map_err(|error| error.to_string())?;
     connection
-        .execute(
-            "CREATE TABLE IF NOT EXISTS workspace_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-            [],
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;
+             CREATE TABLE IF NOT EXISTS workspace_state (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 payload TEXT NOT NULL,
+                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );
+             CREATE TABLE IF NOT EXISTS fastflow_entities (
+                 entity_type TEXT NOT NULL,
+                 id TEXT NOT NULL,
+                 payload TEXT NOT NULL,
+                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                 PRIMARY KEY (entity_type, id)
+             );
+             CREATE TABLE IF NOT EXISTS fastflow_outbox (
+                 id TEXT PRIMARY KEY,
+                 payload TEXT NOT NULL,
+                 status TEXT NOT NULL DEFAULT 'pending',
+                 occurred_at TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_fastflow_outbox_status_occurred
+                 ON fastflow_outbox (status, occurred_at);
+             CREATE TABLE IF NOT EXISTS fastflow_meta (
+                 id TEXT PRIMARY KEY,
+                 payload TEXT NOT NULL,
+                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );",
         )
         .map_err(|error| error.to_string())?;
     Ok(connection)
 }
 
+fn json_to_sql_value(value: serde_json::Value) -> SqlValue {
+    match value {
+        serde_json::Value::Null => SqlValue::Null,
+        serde_json::Value::Bool(flag) => SqlValue::Integer(if flag { 1 } else { 0 }),
+        serde_json::Value::Number(num) => {
+            if let Some(int_val) = num.as_i64() {
+                SqlValue::Integer(int_val)
+            } else if let Some(float_val) = num.as_f64() {
+                SqlValue::Real(float_val)
+            } else {
+                SqlValue::Text(num.to_string())
+            }
+        }
+        serde_json::Value::String(text) => SqlValue::Text(text),
+        other => SqlValue::Text(other.to_string()),
+    }
+}
+
+fn sql_value_to_json(value: ValueRef<'_>) -> serde_json::Value {
+    match value {
+        ValueRef::Null => serde_json::Value::Null,
+        ValueRef::Integer(i) => serde_json::Value::Number(i.into()),
+        ValueRef::Real(f) => serde_json::Number::from_f64(f)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+        ValueRef::Text(bytes) => serde_json::Value::String(String::from_utf8_lossy(bytes).into_owned()),
+        ValueRef::Blob(bytes) => {
+            serde_json::Value::Array(bytes.iter().map(|b| serde_json::Value::from(*b)).collect())
+        }
+    }
+}
+
+fn sqlite_execute_inner(
+    connection: &Connection,
+    sql: &str,
+    params: Vec<serde_json::Value>,
+) -> Result<(), String> {
+    let bound: Vec<SqlValue> = params.into_iter().map(json_to_sql_value).collect();
+    connection
+        .execute(sql, params_from_iter(bound))
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+fn sqlite_query_inner(
+    connection: &Connection,
+    sql: &str,
+    params: Vec<serde_json::Value>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let bound: Vec<SqlValue> = params.into_iter().map(json_to_sql_value).collect();
+    let mut stmt = connection.prepare(sql).map_err(|error| error.to_string())?;
+    let column_names: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(|name| name.to_string())
+        .collect();
+    let rows = stmt
+        .query_map(params_from_iter(bound), |row| {
+            let mut obj = serde_json::Map::with_capacity(column_names.len());
+            for (index, name) in column_names.iter().enumerate() {
+                let raw = row.get_ref(index)?;
+                obj.insert(name.clone(), sql_value_to_json(raw));
+            }
+            Ok(serde_json::Value::Object(obj))
+        })
+        .map_err(|error| error.to_string())?;
+
+    let mut result = Vec::new();
+    for row in rows {
+        result.push(row.map_err(|error| error.to_string())?);
+    }
+    Ok(result)
+}
+
+fn sqlite_execute_batch_inner(
+    connection: &mut Connection,
+    statements: Vec<SqlStatement>,
+) -> Result<(), String> {
+    let tx = connection.transaction().map_err(|error| error.to_string())?;
+    for statement in statements {
+        let bound: Vec<SqlValue> = statement.params.into_iter().map(json_to_sql_value).collect();
+        tx.execute(&statement.sql, params_from_iter(bound))
+            .map_err(|error| error.to_string())?;
+    }
+    tx.commit().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn sqlite_execute(
+    sql: String,
+    params: Option<Vec<serde_json::Value>>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let connection = state.db.lock().map_err(|error| error.to_string())?;
+    sqlite_execute_inner(&connection, &sql, params.unwrap_or_default())
+}
+
+#[tauri::command]
+fn sqlite_query(
+    sql: String,
+    params: Option<Vec<serde_json::Value>>,
+    state: State<'_, AppState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let connection = state.db.lock().map_err(|error| error.to_string())?;
+    sqlite_query_inner(&connection, &sql, params.unwrap_or_default())
+}
+
+#[tauri::command]
+fn sqlite_execute_batch(
+    statements: Vec<SqlStatement>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut connection = state.db.lock().map_err(|error| error.to_string())?;
+    sqlite_execute_batch_inner(&mut connection, statements)
+}
+
 #[tauri::command]
 fn load_workspace_state(state: State<'_, AppState>) -> Result<Option<String>, String> {
-    let connection = open_database(&state.database_path)?;
+    let connection = state.db.lock().map_err(|error| error.to_string())?;
     connection
         .query_row(
             "SELECT payload FROM workspace_state WHERE id = 1",
@@ -117,7 +272,7 @@ fn load_workspace_state(state: State<'_, AppState>) -> Result<Option<String>, St
 
 #[tauri::command]
 fn save_workspace_state(payload: String, state: State<'_, AppState>) -> Result<(), String> {
-    let connection = open_database(&state.database_path)?;
+    let connection = state.db.lock().map_err(|error| error.to_string())?;
     connection
         .execute(
             "INSERT INTO workspace_state (id, payload, updated_at) VALUES (1, ?1, CURRENT_TIMESTAMP) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = CURRENT_TIMESTAMP",
@@ -541,6 +696,7 @@ fn panel_sync_state(
     theme: String,
     pinned: bool,
     sync_connected: Option<bool>,
+    sync_state: Option<String>,
 ) -> Result<(), String> {
     let shell = app.state::<ShellState>();
     *shell.view.lock().unwrap() = view;
@@ -548,6 +704,9 @@ fn panel_sync_state(
     shell.pinned.store(pinned, Ordering::SeqCst);
     if let Some(connected) = sync_connected {
         shell.sync_connected.store(connected, Ordering::SeqCst);
+    }
+    if let Some(state_name) = sync_state {
+        *shell.sync_state.lock().unwrap() = state_name;
     }
     let payload = shell.snapshot();
     let _ = app.emit_to("dock", "panel-state-changed", payload);
@@ -652,14 +811,16 @@ fn main() {
     let shell = ShellState::new();
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_sql::Builder::default().build())
         .manage(shell)
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
             fs::create_dir_all(&app_data_dir)?;
             let database_path = app_data_dir.join("fastflow.sqlite3");
-            open_database(&database_path).map_err(std::io::Error::other)?;
-            app.manage(AppState { database_path });
+            let db = open_database(&database_path).map_err(std::io::Error::other)?;
+            app.manage(AppState {
+                database_path,
+                db: Mutex::new(db),
+            });
 
             if let Some(dock) = app.get_webview_window("dock") {
                 disable_window_rounding(&dock);
@@ -815,6 +976,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            sqlite_execute,
+            sqlite_query,
+            sqlite_execute_batch,
             load_workspace_state,
             save_workspace_state,
             get_panel_state,
@@ -832,4 +996,113 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running FastFlow");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_db_path(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("fastflow-{label}-{nanos}.sqlite3"))
+    }
+
+    #[test]
+    fn opens_wal_database_and_persists_entities_across_reopen() {
+        let path = temp_db_path("persist");
+        {
+            let conn = open_database(&path).expect("open db");
+            let mode: String = conn
+                .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+                .expect("read journal_mode");
+            assert_eq!(mode.to_lowercase(), "wal");
+            let fk: i64 = conn
+                .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+                .expect("read foreign_keys");
+            assert_eq!(fk, 1);
+
+            sqlite_execute_inner(
+                &conn,
+                "INSERT INTO fastflow_entities (entity_type, id, payload) VALUES (?, ?, ?)",
+                vec![
+                    serde_json::json!("task"),
+                    serde_json::json!("task-1"),
+                    serde_json::json!("{\"id\":\"task-1\",\"title\":\"原生 SQLite 持久化\"}"),
+                ],
+            )
+            .expect("insert entity");
+        }
+
+        // Reopen database to simulate app restart
+        {
+            let conn = open_database(&path).expect("reopen db");
+            let rows = sqlite_query_inner(
+                &conn,
+                "SELECT id, payload FROM fastflow_entities WHERE entity_type = ?",
+                vec![serde_json::json!("task")],
+            )
+            .expect("query entity");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["id"], "task-1");
+            assert!(rows[0]["payload"]
+                .as_str()
+                .unwrap()
+                .contains("原生 SQLite 持久化"));
+        }
+
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
+
+    #[test]
+    fn batch_transaction_rolls_back_on_error_and_preserves_legacy_snapshot() {
+        let path = temp_db_path("batch");
+        let mut conn = open_database(&path).expect("open db");
+        conn.execute(
+            "INSERT INTO workspace_state (id, payload) VALUES (1, ?1)",
+            params!["{\"tasks\":[]}"],
+        )
+        .expect("insert legacy snapshot");
+
+        let failed = sqlite_execute_batch_inner(
+            &mut conn,
+            vec![
+                SqlStatement {
+                    sql: "INSERT INTO fastflow_meta (id, payload) VALUES (?, ?)".into(),
+                    params: vec![serde_json::json!("k1"), serde_json::json!("v1")],
+                },
+                SqlStatement {
+                    sql: "INSERT INTO nonexistent_table (id) VALUES (?)".into(),
+                    params: vec![serde_json::json!("boom")],
+                },
+            ],
+        );
+        assert!(failed.is_err());
+
+        let rows = sqlite_query_inner(
+            &conn,
+            "SELECT id FROM fastflow_meta WHERE id = ?",
+            vec![serde_json::json!("k1")],
+        )
+        .expect("query meta");
+        assert!(rows.is_empty());
+
+        let legacy: Option<String> = conn
+            .query_row("SELECT payload FROM workspace_state WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+            .expect("read legacy");
+        assert_eq!(legacy.as_deref(), Some("{\"tasks\":[]}"));
+
+        drop(conn);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
 }

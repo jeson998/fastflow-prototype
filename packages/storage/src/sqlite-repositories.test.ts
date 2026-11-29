@@ -1,0 +1,395 @@
+import type { Bill, Note, Project, Task } from "@fastflow/domain";
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  SqliteBillRepository,
+  SqliteKeyValueStore,
+  SqliteMemberRepository,
+  SqliteNoteRepository,
+  SqliteOutboxRepository,
+  SqliteProjectRepository,
+  SqliteRemoteChangeApplier,
+  SqliteSessionStore,
+  SqliteSyncCursorStore,
+  SqliteTaskRepository,
+  initializeSqliteStorage,
+  type SqliteDriver,
+  type SqliteStatement,
+} from "./sqlite-repositories";
+import { exportWorkspace, importWorkspace } from "./workspace-transfer";
+
+class InMemorySqliteDriver implements SqliteDriver {
+  readonly tables = new Set<string>();
+  private readonly entities = new Map<string, string>();
+  private readonly outbox = new Map<string, { payload: string; status: string; occurred_at: string }>();
+  private readonly meta = new Map<string, string>();
+
+  async executeBatch(statements: SqliteStatement[]): Promise<void> {
+    for (const statement of statements) {
+      await this.execute(statement.sql, statement.params);
+    }
+  }
+
+  async execute(sql: string, params: unknown[] = []): Promise<void> {
+    const normalized = sql.replace(/\s+/g, " ").trim();
+    if (/^CREATE TABLE IF NOT EXISTS fastflow_entities/i.test(normalized)) {
+      this.tables.add("fastflow_entities");
+      return;
+    }
+    if (/^CREATE TABLE IF NOT EXISTS fastflow_outbox/i.test(normalized)) {
+      this.tables.add("fastflow_outbox");
+      return;
+    }
+    if (/^CREATE INDEX IF NOT EXISTS idx_fastflow_outbox_status_occurred/i.test(normalized)) {
+      this.tables.add("idx_fastflow_outbox_status_occurred");
+      return;
+    }
+    if (/^CREATE TABLE IF NOT EXISTS fastflow_meta/i.test(normalized)) {
+      this.tables.add("fastflow_meta");
+      return;
+    }
+    if (/^INSERT INTO fastflow_entities/i.test(normalized)) {
+      const [entityType, id, payload] = params as [string, string, string];
+      this.entities.set(`${entityType}:${id}`, payload);
+      return;
+    }
+    if (/^DELETE FROM fastflow_entities WHERE entity_type = \? AND id = \?$/i.test(normalized)) {
+      const [entityType, id] = params as [string, string];
+      this.entities.delete(`${entityType}:${id}`);
+      return;
+    }
+    if (/^DELETE FROM fastflow_entities WHERE entity_type = \?$/i.test(normalized)) {
+      const [entityType] = params as [string];
+      for (const key of [...this.entities.keys()]) {
+        if (key.startsWith(`${entityType}:`)) this.entities.delete(key);
+      }
+      return;
+    }
+    if (/^INSERT INTO fastflow_outbox/i.test(normalized)) {
+      const [id, payload, status, occurredAt] = params as [string, string, string, string];
+      this.outbox.set(id, { payload, status, occurred_at: occurredAt });
+      return;
+    }
+    if (/^UPDATE fastflow_outbox SET payload = \?, status = \? WHERE id = \?$/i.test(normalized)) {
+      const [payload, status, id] = params as [string, string, string];
+      const existing = this.outbox.get(id);
+      if (existing) this.outbox.set(id, { ...existing, payload, status });
+      return;
+    }
+    if (/^UPDATE fastflow_outbox SET payload = \? WHERE id = \?$/i.test(normalized)) {
+      const [payload, id] = params as [string, string];
+      const existing = this.outbox.get(id);
+      if (existing) this.outbox.set(id, { ...existing, payload });
+      return;
+    }
+    if (/^INSERT INTO fastflow_meta/i.test(normalized)) {
+      const [id, payload] = params as [string, string];
+      this.meta.set(id, payload);
+      return;
+    }
+    if (/^DELETE FROM fastflow_meta WHERE id = \?$/i.test(normalized)) {
+      const [id] = params as [string];
+      this.meta.delete(id);
+      return;
+    }
+    throw new Error(`Unsupported execute SQL in test driver: ${normalized}`);
+  }
+
+  async query<T>(sql: string, params: unknown[] = []): Promise<T[]> {
+    const normalized = sql.replace(/\s+/g, " ").trim();
+    if (/^SELECT payload FROM fastflow_entities WHERE entity_type = \? AND id = \?$/i.test(normalized)) {
+      const [entityType, id] = params as [string, string];
+      const payload = this.entities.get(`${entityType}:${id}`);
+      return (payload ? [{ payload }] : []) as T[];
+    }
+    if (/^SELECT payload FROM fastflow_entities WHERE entity_type = \?$/i.test(normalized)) {
+      const [entityType] = params as [string];
+      const prefix = `${entityType}:`;
+      return [...this.entities.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([, payload]) => ({ payload })) as T[];
+    }
+    if (/^SELECT payload FROM fastflow_outbox WHERE status = \? ORDER BY occurred_at ASC LIMIT \?$/i.test(normalized)) {
+      const [status, limit] = params as [string, number];
+      return [...this.outbox.values()]
+        .filter((row) => row.status === status)
+        .sort((left, right) => left.occurred_at.localeCompare(right.occurred_at))
+        .slice(0, limit)
+        .map((row) => ({ payload: row.payload })) as T[];
+    }
+    if (/^SELECT payload FROM fastflow_outbox WHERE id = \?$/i.test(normalized)) {
+      const [id] = params as [string];
+      const row = this.outbox.get(id);
+      return (row ? [{ payload: row.payload }] : []) as T[];
+    }
+    if (/^SELECT payload FROM fastflow_meta WHERE id = \?$/i.test(normalized)) {
+      const [id] = params as [string];
+      const payload = this.meta.get(id);
+      return (payload ? [{ payload }] : []) as T[];
+    }
+    throw new Error(`Unsupported query SQL in test driver: ${normalized}`);
+  }
+}
+
+describe("SQLite repositories", () => {
+  let driver: InMemorySqliteDriver;
+
+  beforeEach(async () => {
+    driver = new InMemorySqliteDriver();
+    await initializeSqliteStorage(driver);
+  });
+
+  it("initializes required entity, outbox, and metadata tables", () => {
+    expect(driver.tables.has("fastflow_entities")).toBe(true);
+    expect(driver.tables.has("fastflow_outbox")).toBe(true);
+    expect(driver.tables.has("fastflow_meta")).toBe(true);
+  });
+
+  it("persists tasks, notes, bills, projects, and members with full extended fields", async () => {
+    const tasks = new SqliteTaskRepository(driver);
+    const notes = new SqliteNoteRepository(driver);
+    const bills = new SqliteBillRepository(driver);
+    const projects = new SqliteProjectRepository(driver);
+    const members = new SqliteMemberRepository<{ id: string; name: string; role: string }>(driver);
+
+    const task: Task = {
+      id: "task-sqlite-1",
+      title: "完成 SQLite 仓储直连",
+      projectId: "p-core",
+      assigneeId: "me",
+      collaboratorIds: ["dev-2"],
+      priority: "high",
+      dueDate: "2026-11-30",
+      column: "doing",
+      completed: false,
+      createdAt: "2026-11-29T01:00:00.000Z",
+      updatedAt: "2026-11-29T01:05:00.000Z",
+      version: 2,
+      deviceId: "dev-win-1",
+      subtasks: [{ id: "st-1", title: "开启 WAL 模式", done: true }],
+      blockedByIds: ["task-0"],
+      startDate: "2026-11-29",
+      sourceNoteId: "note-1",
+      summary: "确保重启后全部看板与扩展字段不丢失",
+    };
+
+    const note: Note = {
+      id: "note-1",
+      content: "把 Tauri 桌面端收口到单一 rusqlite 驱动",
+      tags: ["架构", "桌面端"],
+      pinned: true,
+      status: "converted",
+      links: [{ type: "task", id: "task-sqlite-1" }],
+      convertedTo: [{ type: "task", id: "task-sqlite-1" }],
+      createdAt: "2026-11-29T00:30:00.000Z",
+      updatedAt: "2026-11-29T01:05:00.000Z",
+      version: 2,
+      deviceId: "dev-win-1",
+    };
+
+    const bill: Bill = {
+      id: "bill-1",
+      title: "团队差旅高铁票",
+      amount: 553.5,
+      direction: "out",
+      category: "差旅",
+      projectId: "p-core",
+      ownerId: "me",
+      date: "2026-11-29",
+      createdAt: "2026-11-29T02:00:00.000Z",
+      updatedAt: "2026-11-29T02:10:00.000Z",
+      sourceNoteId: null,
+      version: 2,
+      deviceId: "dev-win-1",
+      scope: "project",
+      reimbursementStatus: "approving",
+      receiptNote: "电子发票已上传",
+      payerId: "me",
+    };
+
+    const project: Project = {
+      id: "p-core",
+      name: "快流核心",
+      color: "#B8472E",
+      isTeam: true,
+      archived: false,
+      createdAt: "2026-11-01T00:00:00.000Z",
+      updatedAt: "2026-11-29T00:00:00.000Z",
+    };
+
+    await Promise.all([
+      tasks.save(task),
+      notes.save(note),
+      bills.save(bill),
+      projects.save(project),
+      members.replaceAll([{ id: "me", name: "林致远", role: "负责人" }]),
+    ]);
+
+    expect(await tasks.getById("task-sqlite-1")).toEqual(task);
+    expect(await notes.getById("note-1")).toEqual(note);
+    expect(await bills.getById("bill-1")).toEqual(bill);
+    expect(await projects.getById("p-core")).toEqual(project);
+    expect(await members.list()).toEqual([{ id: "me", name: "林致远", role: "负责人" }]);
+
+    // Verify replaceAll atomically replaces the collection
+    await tasks.replaceAll([{ ...task, id: "task-sqlite-2", title: "替换后的任务" }]);
+    expect((await tasks.list()).map((item) => item.id)).toEqual(["task-sqlite-2"]);
+
+    // Verify export & import work directly against SQLite stores
+    const snapshot = await exportWorkspace({ tasks, notes, bills });
+    expect(snapshot.tasks).toHaveLength(1);
+    expect(snapshot.notes).toHaveLength(1);
+    expect(snapshot.bills).toHaveLength(1);
+
+    await tasks.remove("task-sqlite-2");
+    expect(await tasks.list()).toHaveLength(0);
+
+    await importWorkspace(snapshot, { tasks, notes, bills });
+    expect((await tasks.list()).map((item) => item.id)).toEqual(["task-sqlite-2"]);
+  });
+
+  it("persists outbox queue ordering, failure retries, and sent transitions", async () => {
+    const outbox = new SqliteOutboxRepository(driver);
+    await outbox.enqueue({
+      id: "chg-2",
+      workspaceId: "ws-1",
+      deviceId: "dev-1",
+      entityType: "bill",
+      entityId: "bill-1",
+      operation: "upsert",
+      version: 1,
+      payload: { id: "bill-1" },
+      occurredAt: "2026-11-29T09:02:00.000Z",
+    });
+    await outbox.enqueue({
+      id: "chg-1",
+      workspaceId: "ws-1",
+      deviceId: "dev-1",
+      entityType: "task",
+      entityId: "task-1",
+      operation: "upsert",
+      version: 1,
+      payload: { id: "task-1" },
+      occurredAt: "2026-11-29T09:01:00.000Z",
+    });
+
+    expect((await outbox.listPending(10)).map((item) => item.id)).toEqual(["chg-1", "chg-2"]);
+
+    await outbox.markFailed("chg-1", "网络超时");
+    expect(await outbox.listPending(1)).toMatchObject([{ id: "chg-1", attempts: 1, lastError: "网络超时" }]);
+
+    await outbox.markSent(["chg-1"]);
+    expect((await outbox.listPending(10)).map((item) => item.id)).toEqual(["chg-2"]);
+  });
+
+  it("persists auth sessions and workspace sync cursors", async () => {
+    const kv = new SqliteKeyValueStore(driver);
+    const sessions = new SqliteSessionStore(kv);
+    const cursors = new SqliteSyncCursorStore(kv);
+
+    await sessions.set({
+      token: "tok-123",
+      user: { id: "u-1", email: "alice@fastflow.dev", displayName: "Alice" },
+      workspaceId: "ws-team",
+      deviceId: "dev-1",
+    });
+    expect(await sessions.get()).toMatchObject({ workspaceId: "ws-team", deviceId: "dev-1" });
+    await sessions.clear();
+    expect(await sessions.get()).toBeNull();
+
+    await cursors.set("ws-team", "cursor-99");
+    expect(await cursors.get("ws-team")).toBe("cursor-99");
+    await cursors.set("ws-team", null);
+    expect(await cursors.get("ws-team")).toBeNull();
+  });
+
+  it("resolves version conflicts and enforces delete tombstones in SqliteRemoteChangeApplier", async () => {
+    const tasks = new SqliteTaskRepository(driver);
+    const applier = new SqliteRemoteChangeApplier(driver);
+
+    await tasks.save({
+      id: "t-conflict",
+      title: "本地最新版本",
+      projectId: "p-core",
+      assigneeId: "me",
+      collaboratorIds: [],
+      priority: "high",
+      dueDate: null,
+      column: "doing",
+      completed: false,
+      createdAt: "2026-11-29T01:00:00.000Z",
+      updatedAt: "2026-11-29T02:00:00.000Z",
+      version: 3,
+      deviceId: "dev-local",
+    });
+
+    // Stale remote upsert (version 2) must not overwrite local version 3
+    await applier.apply({
+      id: "chg-stale",
+      workspaceId: "ws-1",
+      deviceId: "dev-remote",
+      entityType: "task",
+      entityId: "t-conflict",
+      operation: "upsert",
+      version: 2,
+      payload: {
+        id: "t-conflict",
+        title: "远端旧版本",
+        projectId: null,
+        assigneeId: "me",
+        collaboratorIds: [],
+        priority: null,
+        dueDate: null,
+        column: "week",
+        completed: false,
+        createdAt: "2026-11-29T01:00:00.000Z",
+        updatedAt: "2026-11-29T01:30:00.000Z",
+        version: 2,
+        deviceId: "dev-remote",
+      },
+      occurredAt: "2026-11-29T01:30:00.000Z",
+    });
+    expect(await tasks.getById("t-conflict")).toMatchObject({ title: "本地最新版本", version: 3 });
+
+    // Remote delete at version 4 removes task and records tombstone
+    await applier.apply({
+      id: "chg-del",
+      workspaceId: "ws-1",
+      deviceId: "dev-remote",
+      entityType: "task",
+      entityId: "t-conflict",
+      operation: "delete",
+      version: 4,
+      payload: null,
+      occurredAt: "2026-11-29T03:00:00.000Z",
+    });
+    expect(await tasks.getById("t-conflict")).toBeNull();
+
+    // Stale upsert at version 3 cannot resurrect tombstoned task
+    await applier.apply({
+      id: "chg-resurrect-stale",
+      workspaceId: "ws-1",
+      deviceId: "dev-other",
+      entityType: "task",
+      entityId: "t-conflict",
+      operation: "upsert",
+      version: 3,
+      payload: {
+        id: "t-conflict",
+        title: "不应复活",
+        projectId: null,
+        assigneeId: "me",
+        collaboratorIds: [],
+        priority: null,
+        dueDate: null,
+        column: "week",
+        completed: false,
+        createdAt: "2026-11-29T01:00:00.000Z",
+        updatedAt: "2026-11-29T02:30:00.000Z",
+        version: 3,
+        deviceId: "dev-other",
+      },
+      occurredAt: "2026-11-29T02:30:00.000Z",
+    });
+    expect(await tasks.getById("t-conflict")).toBeNull();
+  });
+});

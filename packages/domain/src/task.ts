@@ -5,6 +5,12 @@ export type MemberId = string;
 export type TaskPriority = "high" | "mid" | "low" | null;
 export type TaskColumn = "backlog" | "week" | "doing" | "review" | "done" | null;
 
+export interface TaskSubtaskRecord {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
 export interface Task {
   id: TaskId;
   title: string;
@@ -19,6 +25,11 @@ export interface Task {
   updatedAt: string;
   version: number;
   deviceId: string | null;
+  subtasks?: TaskSubtaskRecord[];
+  blockedByIds?: TaskId[];
+  startDate?: string | null;
+  sourceNoteId?: string | null;
+  summary?: string;
 }
 
 export interface CreateTaskInput {
