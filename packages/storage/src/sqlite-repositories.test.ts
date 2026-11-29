@@ -2,6 +2,7 @@ import type { Bill, Note, Project, Task } from "@fastflow/domain";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   SqliteBillRepository,
+  SqliteFinanceBudgetStore,
   SqliteKeyValueStore,
   SqliteMemberRepository,
   SqliteNoteRepository,
@@ -203,19 +204,26 @@ describe("SQLite repositories", () => {
       title: "团队差旅高铁票",
       amount: 553.5,
       direction: "out",
+      flowType: "reimbursement",
+      type: "expense",
       category: "差旅",
       projectId: "p-core",
       ownerId: "me",
       date: "2026-11-29",
+      occurredOn: "2026-11-29",
       createdAt: "2026-11-29T02:00:00.000Z",
       updatedAt: "2026-11-29T02:10:00.000Z",
       sourceNoteId: null,
       version: 2,
       deviceId: "dev-win-1",
       scope: "project",
-      reimbursementStatus: "approving",
+      account: "个人垫付",
+      reimbursementStatus: "pending_payout",
+      invoiceNo: "FP-20261129-01",
       receiptNote: "电子发票已上传",
       payerId: "me",
+      approvedBy: "周予安",
+      approvedAt: "2026-11-29T02:08:00.000Z",
     };
 
     const project: Project = {
@@ -246,17 +254,36 @@ describe("SQLite repositories", () => {
     await tasks.replaceAll([{ ...task, id: "task-sqlite-2", title: "替换后的任务" }]);
     expect((await tasks.list()).map((item) => item.id)).toEqual(["task-sqlite-2"]);
 
-    // Verify export & import work directly against SQLite stores
-    const snapshot = await exportWorkspace({ tasks, notes, bills });
+    // Verify export & import work directly against SQLite stores including finance budgets
+    const kv = new SqliteKeyValueStore(driver);
+    const budgets = new SqliteFinanceBudgetStore(kv);
+    await budgets.set({
+      monthlyTeamBudget: 24000,
+      personalMonthlyBudget: 4000,
+      projectBudgets: { "p-core": 15000, "p-brand": 8000 },
+      updatedAt: "2026-11-29T03:00:00.000Z",
+    });
+
+    const snapshot = await exportWorkspace({ tasks, notes, bills, budgets });
     expect(snapshot.tasks).toHaveLength(1);
     expect(snapshot.notes).toHaveLength(1);
     expect(snapshot.bills).toHaveLength(1);
+    expect(snapshot.budgets).toMatchObject({
+      monthlyTeamBudget: 24000,
+      projectBudgets: { "p-core": 15000, "p-brand": 8000 },
+    });
 
     await tasks.remove("task-sqlite-2");
+    await budgets.clear();
     expect(await tasks.list()).toHaveLength(0);
+    expect(await budgets.get()).toBeNull();
 
-    await importWorkspace(snapshot, { tasks, notes, bills });
+    await importWorkspace(snapshot, { tasks, notes, bills, budgets });
     expect((await tasks.list()).map((item) => item.id)).toEqual(["task-sqlite-2"]);
+    expect(await budgets.get()).toMatchObject({
+      monthlyTeamBudget: 24000,
+      projectBudgets: { "p-core": 15000, "p-brand": 8000 },
+    });
   });
 
   it("persists outbox queue ordering, failure retries, and sent transitions", async () => {

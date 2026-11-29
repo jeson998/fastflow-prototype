@@ -1,10 +1,11 @@
-import type { Bill, Note, Task } from "@fastflow/domain";
+import type { Bill, FinanceBudgetConfig, Note, Task } from "@fastflow/domain";
 import type { AuthSession, RemoteChangeApplier, SyncChange, SyncCursorStore } from "@fastflow/sync";
 import { IndexedDbBillRepository, IndexedDbNoteRepository, IndexedDbTaskRepository } from "./indexeddb-repositories";
 
 const DATABASE_NAME = "fastflow";
 const DATABASE_VERSION = 2;
 const SESSION_KEY = "auth-session-v1";
+const BUDGET_CONFIG_KEY = "finance-budgets-v1";
 const CURSOR_PREFIX = "sync-cursor:";
 const TOMBSTONE_PREFIX = "sync-tombstone:";
 
@@ -90,6 +91,19 @@ export class IndexedDbSyncCursorStore implements SyncCursorStore {
     return cursor === null
       ? this.store.remove(`${CURSOR_PREFIX}${workspaceId}`)
       : this.store.set(`${CURSOR_PREFIX}${workspaceId}`, cursor);
+  }
+}
+
+export class IndexedDbFinanceBudgetStore {
+  constructor(private readonly store = new IndexedDbKeyValueStore()) {}
+  get(): Promise<FinanceBudgetConfig | null> {
+    return this.store.get<FinanceBudgetConfig>(BUDGET_CONFIG_KEY);
+  }
+  set(config: FinanceBudgetConfig): Promise<void> {
+    return this.store.set(BUDGET_CONFIG_KEY, config);
+  }
+  clear(): Promise<void> {
+    return this.store.remove(BUDGET_CONFIG_KEY);
   }
 }
 

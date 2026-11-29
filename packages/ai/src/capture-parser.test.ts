@@ -238,4 +238,80 @@ describe("parseCapture", () => {
       isMilestone: true,
     });
   });
+
+  it("识别小团队四类财务流水、支付账户、作用域、经手人与发票号且绝不误判日期", () => {
+    // 1. Reimbursement + personal advance + invoice number (digits in invoiceNo must NOT trigger amount)
+    expect(parseCapture("垫付 差旅高铁票 553.5 #客户交付 @林致远 发票#FP20261127")).toMatchObject({
+      kind: "bill",
+      title: "差旅高铁票",
+      amount: 553.5,
+      direction: "out",
+      flowType: "reimbursement",
+      reimbursable: true,
+      billScope: "project",
+      account: "个人垫付",
+      projectQuery: "客户交付",
+      assigneeQuery: "林致远",
+      invoiceNo: "FP20261127",
+      category: "差旅",
+    });
+
+    // 2. Internal transfer with source & target accounts
+    expect(parseCapture("对公账户转账到支付宝 3000 备用金划转")).toMatchObject({
+      kind: "bill",
+      amount: 3000,
+      direction: "out",
+      flowType: "transfer",
+      reimbursable: false,
+      billScope: "team",
+      account: "对公账户",
+      targetAccount: "支付宝",
+      category: "内部转账",
+    });
+
+    // 3. Project income with account & category
+    expect(parseCapture("收到客户尾款 18500 对公账户 #客户交付")).toMatchObject({
+      kind: "bill",
+      amount: 18500,
+      direction: "in",
+      flowType: "income",
+      reimbursable: false,
+      billScope: "project",
+      account: "对公账户",
+      category: "项目回款",
+    });
+
+    // 4. Team expense via WeChat Pay & office category
+    expect(parseCapture("微信支付 办公采购打印耗材 280 公账")).toMatchObject({
+      kind: "bill",
+      amount: 280,
+      direction: "out",
+      flowType: "expense",
+      billScope: "team",
+      account: "微信支付",
+      category: "办公",
+    });
+
+    // 5. Marketing & Outsourcing categories + Cash account
+    expect(parseCapture("现金 市场推广物料 460 团队")).toMatchObject({
+      kind: "bill",
+      amount: 460,
+      flowType: "expense",
+      account: "现金",
+      billScope: "team",
+      category: "市场推广",
+    });
+
+    // 6. Iron rule: month/day dates + invoice numbers WITHOUT real amount must remain task!
+    expect(parseCapture("核对 11月报销 单据 发票#INV-20261128")).toMatchObject({
+      kind: "task",
+      amount: null,
+      flowType: null,
+    });
+    expect(parseCapture("12月5日 提交报销单 @周予安")).toMatchObject({
+      kind: "task",
+      amount: null,
+      flowType: null,
+    });
+  });
 });

@@ -1,5 +1,15 @@
 import type { BillRepository, NoteRepository, TaskRepository } from "@fastflow/application";
-import type { Bill, BillId, Note, NoteId, Project, ProjectId, Task, TaskId } from "@fastflow/domain";
+import type {
+  Bill,
+  BillId,
+  FinanceBudgetConfig,
+  Note,
+  NoteId,
+  Project,
+  ProjectId,
+  Task,
+  TaskId,
+} from "@fastflow/domain";
 import type {
   AuthSession,
   OutboxItem,
@@ -10,6 +20,7 @@ import type {
 } from "@fastflow/sync";
 
 const SESSION_KEY = "auth-session-v1";
+const BUDGET_CONFIG_KEY = "finance-budgets-v1";
 const CURSOR_PREFIX = "sync-cursor:";
 const TOMBSTONE_PREFIX = "sync-tombstone:";
 
@@ -241,6 +252,22 @@ export class SqliteSyncCursorStore implements SyncCursorStore {
     return cursor === null
       ? this.store.remove(`${CURSOR_PREFIX}${workspaceId}`)
       : this.store.set(`${CURSOR_PREFIX}${workspaceId}`, cursor);
+  }
+}
+
+export class SqliteFinanceBudgetStore {
+  constructor(private readonly store: SqliteKeyValueStore) {}
+
+  get(): Promise<FinanceBudgetConfig | null> {
+    return this.store.get<FinanceBudgetConfig>(BUDGET_CONFIG_KEY);
+  }
+
+  set(config: FinanceBudgetConfig): Promise<void> {
+    return this.store.set(BUDGET_CONFIG_KEY, config);
+  }
+
+  clear(): Promise<void> {
+    return this.store.remove(BUDGET_CONFIG_KEY);
   }
 }
 

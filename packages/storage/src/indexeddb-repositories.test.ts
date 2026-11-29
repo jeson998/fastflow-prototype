@@ -5,7 +5,11 @@ import {
   IndexedDbTaskRepository,
   initializeIndexedDbStorage,
 } from "./indexeddb-repositories";
-import { IndexedDbKeyValueStore, IndexedDbRemoteChangeApplier } from "./browser-sync-state";
+import {
+  IndexedDbFinanceBudgetStore,
+  IndexedDbKeyValueStore,
+  IndexedDbRemoteChangeApplier,
+} from "./browser-sync-state";
 import { exportWorkspace, importWorkspace, WorkspaceSnapshotValidationError } from "./workspace-transfer";
 
 const localValues = new Map<string, string>();
@@ -260,5 +264,30 @@ describe("IndexedDB storage", () => {
       occurredAt: "2026-07-29T08:00:00.000Z",
     });
     await expect(tasks.getById("newer")).resolves.toMatchObject({ title: "Local", version: 2 });
+  });
+
+  it("持久化预算配置并在导出/导入备份中完整保留", async () => {
+    await initializeIndexedDbStorage();
+    const budgetStore = new IndexedDbFinanceBudgetStore();
+    await budgetStore.set({
+      monthlyTeamBudget: 18000,
+      personalMonthlyBudget: 3500,
+      projectBudgets: { "p-core": 11000, "p-client": 9500 },
+    });
+
+    const snapshot = await exportWorkspace();
+    expect(snapshot.budgets).toMatchObject({
+      monthlyTeamBudget: 18000,
+      projectBudgets: { "p-core": 11000, "p-client": 9500 },
+    });
+
+    await budgetStore.clear();
+    expect(await budgetStore.get()).toBeNull();
+
+    await importWorkspace(snapshot);
+    expect(await budgetStore.get()).toMatchObject({
+      monthlyTeamBudget: 18000,
+      projectBudgets: { "p-core": 11000, "p-client": 9500 },
+    });
   });
 });
