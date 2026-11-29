@@ -1,193 +1,113 @@
-# Design System: FastFlow (formerly SnapDo / Flowline)
+# Design System: FastFlow（快流）
 
 ## 1. Visual Theme & Atmosphere
 
-FastFlow is a desktop-first workspace built for **small teams** combining **always-accessible desktop summon/auto-hide**, **structured task orchestration**, and **small-team finance & ledger management**. It should feel like a quiet editorial instrument for directing attention, not a conventional project-management dashboard. The interface is calm at rest and precise in motion, combining the restraint of a well-made notebook with the immediacy of a command palette.
+FastFlow 是面向**小团队**的桌面优先效率工作台，以一条统一信息流串联 **闪念 → 待办 → 看板 → 账本**，将**常驻侧边迷你 Dock 随呼随隐**、**多维泳道任务编排**与**三层作用域小团队财务记账**收敛于同一套安静、克制、高密可读的 Craft 级编辑界面。
 
-- **Atmosphere:** quiet, tactile, editorial, focused, intelligent
-- **Density:** 4/10 — daily-app clarity with generous breathing room
-- **Variance:** 7/10 — asymmetric composition with a stable information spine
-- **Motion:** 5/10 — restrained spring motion that communicates information flow
-- **Primary metaphor:** an information runway. Thoughts arrive, gain structure, then flow into tasks, team work, or financial records.
-- **Progressive disclosure:** each screen presents one primary decision. Metadata, filters, editing controls, and relationships appear only when an item is selected or a command is invoked.
-- **Viewing distance:** laptop at 50–80 cm; primary text must remain comfortable in a floating window around 1100 × 720 px.
+- **Atmosphere:** quiet, tactile, editorial, focused, zero-chrome bloat
+- **Density:** 4/10 — 信息密度高而有呼吸感；`940 × 640 px` 视口下真实内容区高度占比 ≥ 80%
+- **Theme Strategy:** 双主题系统（**Warm Paper 浅色** / **Warm Graphite 深色**），**默认跟随操作系统 `prefers-color-scheme`**，支持一键手动切换并实时广播至主窗与 Dock 双窗
+- **Primary Metaphor:** 信息跑道（Information Runway）—— 想法先进入全局捕获栏或闪念箱，随后一键流转为待办、看板任务或报销账单，并保留可点击的双向溯源链路
+- **Progressive Disclosure:** 列表与看板默认保持低噪；完整字段、子任务、依赖、报销审批与删除操作收敛在按需滑出的 `ContextInspector` 右侧抽屉中
 
-The interface must never resemble a generic admin dashboard. Avoid card walls, four equal KPI boxes, permanent filter bars, and dense toolbars. Use negative space, hairline dividers, typographic scale, and contextual inspectors instead of containers around every object.
+## 2. Color Palette & 13 WCAG AA Semantic Tokens
 
-## 2. Color Palette & Roles
+所有颜色唯一来源于 `@fastflow/ui`（`packages/ui/src/tokens.css` & `tokens.ts`），正文字色与次级文字均通过 **WCAG AA** 对比度校验（浅色 ≥ 5.0:1，深色 ≥ 4.9:1），绝不使用纯黑 `#000000` 或纯白 `#FFFFFF`。
 
-- **Warm Canvas** (`#F2EFE7`) — application background; a quiet paper tone, never pure white
-- **Raised Paper** (`#FBFAF6`) — focused workspace, command field, dialogs, and selected sheets
-- **Charcoal Ink** (`#191A16`) — primary text and icon strokes; never pure black
-- **Graphite Text** (`#55564F`) — supporting copy and inactive navigation
-- **Faded Annotation** (`#898A82`) — timestamps, shortcuts, counts, and secondary metadata
-- **Pencil Rule** (`#D8D4C9`) — structural dividers and input boundaries
-- **Soft Rule** (`#E7E3DA`) — low-priority separators and hover regions
-- **Terracotta Signal** (`#C65338`) — the single accent; primary action, active route, focus ring, urgent state, and information-flow marker
-- **Signal Wash** (`#F3DED6`) — low-saturation accent background for selection and active context
+| # | Semantic Token | Warm Paper (`light`) | Warm Graphite (`dark`) | Role & Usage |
+| :- | :--- | :--- | :--- | :--- |
+| 1 | `--ff-bg-rail` | `#EAE6DC` | `#111110` | 侧边窄轨与外围层次底色 |
+| 2 | `--ff-bg-canvas` | `#F2EFE7` | `#161615` | 工作台画布底色、次级输入槽与泳道槽底 |
+| 3 | `--ff-bg-surface` | `#FBFAF6` | `#1F1F1D` | 主工作面板、Dock 实体表面、卡片与浮层 |
+| 4 | `--ff-bg-raised` | `#E7E3D8` | `#282825` | 抬升按钮、悬停态与轻分组高亮面 |
+| 5 | `--ff-ink-primary` | `#191A16` | `#EFECE6` | 主标题、正文与核心图标描边 |
+| 6 | `--ff-ink-secondary` | `#4F5049` | `#B4B1A8` | 导航次级标签、说明文字与字段名 |
+| 7 | `--ff-ink-muted` | `#68665E` | `#8E8C84` | 时间戳、快捷键提示、元数据与离线点 |
+| 8 | `--ff-border-subtle` | `rgba(25, 26, 22, 0.08)` | `rgba(239, 236, 230, 0.08)` | 1px 列表与列间发丝分隔线 |
+| 9 | `--ff-border-strong` | `rgba(25, 26, 22, 0.16)` | `rgba(239, 236, 230, 0.16)` | 窗口外框、表单边框与结构分割线 |
+| 10 | `--ff-accent` / `--ff-accent-soft` | `#B8472E` / `rgba(184, 71, 46, 0.10)` | `#E06A4E` / `rgba(224, 106, 78, 0.14)` | 唯一品牌强调色（陶土流信号）：聚焦态、当前路由、关键流转 |
+| 11 | `--ff-cta-bg` / `--ff-cta-ink` | `#191A16` / `#FBFAF6` | `#EFECE6` / `#161615` | 主操作按钮（快速捕获、主提交 CTA）高对比配色对 |
+| 12 | `--ff-positive` (`-soft`) | `#16794B` (`rgba(..., 0.10)`) | `#4CC38A` (`rgba(..., 0.14)`) | 收入金额、已报销/已对账与云同步 `synced` 在线绿点 |
+| 13 | `--ff-negative` & `--ff-warning` (`-soft`) | `#C43B2B` / `#9A6112` | `#E56353` / `#D9A043` | 支出/高优/同步异常 `error`（红）与审批中/同步中 `syncing`（琥珀） |
 
-Use the accent on no more than 8% of the visible interface. Status must not depend on color alone: always pair the signal with text, icon, position, or line treatment. Income, completion, and success states should use neutral ink plus explicit labels rather than introducing extra decorative hues.
+- 品牌强调色 `--ff-accent` 在可见界面面积占比不超过 8%。
+- 任何状态均不得仅靠颜色传达：必须同时配以文字标签、图标、位置或数值符号。
 
-## 3. Typography Rules
+## 3. Typography Rules (Zero-CDN Local Stack)
 
-- **Display and navigation:** `Satoshi`, `"Noto Sans SC"`, sans-serif — confident, compact, slightly tightened tracking
-- **Body and controls:** `Satoshi`, `"Noto Sans SC"`, sans-serif — relaxed line height and high Chinese readability
-- **Metadata and numeric values:** `"Geist Mono"`, `"JetBrains Mono"`, monospace — timestamps, amounts, counters, keyboard shortcuts, and IDs
-- **Page title:** 30–38 px, weight 600, letter spacing `-0.035em`
-- **Section title:** 18–22 px, weight 600, letter spacing `-0.02em`
-- **Body:** 14–16 px, weight 400–500, line height 1.6
-- **Metadata:** 11–12 px, weight 500, letter spacing `0.03em`
-- **Chinese body lines:** keep content width below 34 full-width characters where possible
+- **Sans Stack:** `"Geist", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans SC", system-ui, -apple-system, sans-serif`
+- **Mono Stack:** `"Geist Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace`（用于金额、日期、版本号、计数、快捷键与 API 地址，数值强制 `font-variant-numeric: tabular-nums`）
+- **Weight Ceiling:** 严禁使用 `font-weight >= 700`（正文 `400`，标签/标题/强调 `500–600`），避免中文字体发糊与卡片视觉噪音。
+- **Legibility Floor:** 除 `<kbd>` 键帽外，任何直接可读文本字号不得低于 `12px`。
 
-Do not use Inter, Roboto, Arial, generic serif fonts, or oversized marketing typography. Hierarchy comes from rhythm, weight, alignment, and whitespace rather than loud scale alone.
+## 4. Dual-Host & Native Windows Shell Geometry
 
-## 4. Core Composition
+FastFlow 共享同一套 `@fastflow/web` 前端，同时支持 **Windows 原生双窗桌面态（Tauri 2）** 与 **浏览器全屏工作台态（Web）**：
 
-The desktop app uses three spatial zones, but only one zone carries visual dominance:
+1. **常驻侧边迷你 Dock（原生 `dock` 窗口）**
+   - 原生透明窗口尺寸 `92 × 460 px`（`decorations: false`, `transparent: true`, `shadow: false`, `alwaysOnTop: true`, `skipTaskbar: true`），居中包裹 **`52px` 宽实体 Dock**（左右各预留 `20px` 透明防裁切缓冲），采用 **`4px` 窄圆角**，无浮夸大胶囊圆角。
+   - 顶部提供隐式拖拽区支持任意位置停靠并持久化 `dock-window.json`；与主面板通过 `-12px` 窗口重叠形成精确 `8px` 光学间距。
+   - 能力顺序固定为：**快速捕获（+） → 闪念 → 待办 → 看板 → 账本 → 搜索 / 双主题切换 → 底部成员头像（同步状态点）**。
+   - 底部头像右下角状态点真实映射四态：`offline`（Muted 灰）、`synced`（Positive 绿）、`syncing`（Warning 琥珀微脉冲，尊重 `prefers-reduced-motion`）、`error`（Negative 红）。
 
-1. **Flow Spine — 88 px**
-   - A narrow left rail showing the product mark, the four capabilities in order, and settings at the bottom.
-   - Capability order is always: 闪念 → 待办 → 看板 → 账本.
-   - The active capability is indicated by a terracotta line, clear label, and stronger ink. Avoid filled pill navigation.
-   - Disabled capabilities remain absent from the spine.
+2. **主工作面板（原生 `main` 窗口）**
+   - 默认工作区尺寸 `940 × 640 px`，切换至看板视图自动扩宽至 `1180 × 680 px`（最小 `720 × 500 px`），并按视图组记忆用户手动调整后的尺寸。
+   - 外框采用 **`0px` 锐利直角**，在 Windows 11 下通过 Win32 `DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_DONOTROUND = 1)` 显式禁用系统强制圆角，杜绝边缘毛刺与圆角裁切伪影。
+   - 四边与四角内置 **8 向无边框缩放手柄**（`WindowResizeHandles`：`North / South / East / West / NorthEast / NorthWest / SouthEast / SouthWest`），调用 Tauri 原生 `startResizeDragging`。
+   - 支持全局快捷键（`Ctrl+Shift+Space` / `Ctrl+Alt+Space`）随呼随隐、系统托盘控制、失焦自动隐藏（含 Dock 切换防抖与文件对话框 `blur_lock` 保护）以及顶栏图钉（Pin）锁定。
 
-2. **Focus Canvas — fluid**
-   - Contains one calm page title, one contextual sentence, the global capture field, and the current working list or board.
-   - The capture field is the visual anchor and behaves like a command line for natural-language input.
-   - Lists use editorial rows separated by rules, not individual floating cards.
-   - Empty space is intentional and should reveal the window background.
+3. **Web 全屏态**
+   - 浏览器中默认展示桌面浮窗预览态，并可一键切换至全屏侧栏态（支持左侧 Rail 展开查看团队项目筛选与统计计数）。
 
-3. **Context Inspector — 320 px, hidden by default**
-   - Slides in only after an item is selected.
-   - Contains complete content, relationships, editable fields, and destructive actions.
-   - Related objects appear as a compact flow map: source → current object → destination.
-   - Closing the inspector returns the Focus Canvas to full width.
+## 5. TopBar Navigation, Capture & Core Views
 
-Secondary views—overview, calendar, activity, archived items, filters, bulk actions—live behind one command menu. They are never permanent top-level navigation.
+### TopBar 主导航与全局捕获栏（`TopCaptureBar`）
 
-## 5. Component Stylings
+- 顶栏单行集成 **主导航 Tab（`闪念 / 待办 / 看板 / 账本`）**、**全局自然语言捕获输入框** 与右侧精简控制区（命令面板 `Ctrl+K`、双主题切换、置顶图钉/宿主切换、收起面板）。
+- 全局捕获支持自然语言实时解析并展示解析预览条：识别项目 `#项目`、负责人 `@成员`、日期、优先级、金额与报销关键词、多实体混合输入以及 `/` 快捷命令；明确避免将「整理 11 月报销凭证」中的月份数字误判为账单金额。
 
-### Global Capture Field
+### 待办视图（`TasksView`）
 
-- A wide horizontal composition rather than a boxed search bar.
-- 1 px bottom rule, 18–20 px input text, no heavy border or glow.
-- Leading mode glyph, natural-language placeholder, and a compact keyboard hint aligned to the far edge.
-- As the input is parsed, recognized project, person, date, priority, amount, or destination appears on a second line as quiet text tokens.
-- `Enter` commits to the current capability; `Shift + Enter` captures a flash note from anywhere.
+- 轻量分组 Tab（`今日 / 本周 / 收件箱 / 全部`）与「仅看我的」切换；行式编辑排版，使用 1px 发丝线分隔，点击任意行唤出右侧 `ContextInspector` 编辑子任务、前置依赖、截止日期与摘要。
 
-### Editorial Rows
+### 看板视图（`KanbanView` — 默认多维信息泳道）
 
-- 56–76 px minimum height depending on content.
-- Left-aligned content with a small mono timestamp or sequence marker.
-- Metadata is revealed on row hover or keyboard focus; persistent metadata is limited to two items.
-- Selection uses Signal Wash plus a 2 px Terracotta Signal rule.
-- Completion changes text treatment and state label; it must not reduce contrast below readability.
+- **默认视图模式为「项目泳道（Project Swimlanes）」**，每条项目泳道头部同时呈现项目标识点、任务进度统计与**当月项目支出/预算摘要**，将任务推进与成本控制直接关联。
+- 支持一键切换四种组织视角：**项目泳道 / 成员泳道 / 优先级泳道 / 平铺列**。
+- 固定四列流转：**本周待办 (`week`) → 进行中 (`doing`) → 待验收 (`review`) → 已完成 (`done`)**。
+- 支持**跨列且跨泳道**拖放（例如把任务从「品牌升级 / 本周待办」拖入「快流核心 / 进行中」，自动同步更新 `column`、`projectId`、`assigneeId` 或 `priority` 并触发本地落盘与云同步）。
 
-### Kanban
+### 账本视图（`LedgerView`）
 
-- A horizontal working surface with four columns: Backlog, 本周待办, 进行中, 已完成.
-- Columns are separated by vertical hairlines and whitespace, not card containers.
-- Cards resemble clipped paper slips with restrained 6–8 px radii, no colored left borders.
-- Each column header shows title, count, and one add action. Filters remain in the command menu.
-- The backlog may collapse into a slim vertical drawer when space is constrained.
+- 顶部为严格单行 **`36px` 作用域子栏**：支持 **团队公账 / 个人账 / 项目账** 三层作用域切换（项目账使用自定义项目下拉菜单，禁用原生 `<select>`），右侧配合月份切换与类型筛选。
+- 内置月度结余摘要、净现金流趋势图与**待报销与审批队列**，支持一键推进报销状态（`pending → approving → payout → reimbursed → reconciled`）并在 `ContextInspector` 中编辑收据备注与付款人。
 
-### Ledger
+### 闪念视图（`NotesView`）
 
-- Financial data is presented as a typographic ledger, not a finance dashboard.
-- The monthly balance is one large mono number with income and expense as two supporting lines.
-- Transactions are grouped by date and separated with rules.
-- Amount alignment is tabular and right-aligned.
-- Editing opens in the Context Inspector; deletion requires a confirm step and offers undo.
+- 支持置顶、标签筛选与一键「转为待办」/「转为账单」，流转后在闪念卡片与目标实体详情中保留可点击的双向溯源链接。
 
-### Buttons
+### 同步浮层与自绘浮层控件（`SyncPopover` / `DatePickerPopover` / `CommandPalette`）
 
-- Primary button: Terracotta Signal fill, Raised Paper label, 8 px radius.
-- Secondary button: transparent, Charcoal Ink text, 1 px Pencil Rule.
-- Quiet action: text or icon only; background appears on hover.
-- Active press translates down by 1 px. No scale bounce, outer glow, or gradient.
-- Every icon-only button includes a visible tooltip and accessible label.
-
-### Inputs
-
-- Label above input; helper text or error below.
-- Default treatment is a bottom rule or low-contrast paper field.
-- Focus uses a 2 px Terracotta Signal ring or rule.
-- Errors use explicit inline text and an icon; never color alone.
-
-### Dialogs and Menus
-
-- Use dialogs only for irreversible confirmation or focused creation.
-- Command menu is centered but vertically biased toward the upper third.
-- Contextual menus originate from the action that opened them.
-- Corners remain 10–14 px; avoid oversized 24–40 px rounded containers.
-
-### Loading, Empty, and Error States
-
-- Loading uses layout-matched skeleton lines with a subtle left-to-right paper sheen.
-- Empty states are small composed instructions showing the next valid action; no decorative emoji.
-- Runtime recovery must explain what happened and present one clear recovery action.
+- `SyncPopover` 支持配置与测试同步服务地址（默认 `VITE_API_URL` 或 `http://127.0.0.1:8787`，一键 `GET /health` 测试连接）、登录/注册、切换已加入团队工作区、按邮箱共享工作区成员、立即同步、JSON 导出/导入与演示数据重置，并明确标注当前本地存储引擎（桌面端 `SQLite` / 浏览器端 `IndexedDB`）。
+- 所有日期与枚举选择均采用应用内自绘双主题浮层（`DatePickerPopover`、自定义菜单），严禁出现原生 `<select>` 与 `<input type="date">`。
 
 ## 6. Interaction & Motion
 
-- Default motion uses spring-like easing approximating `cubic-bezier(.22, .8, .28, 1)`.
-- Inspector entrance: 220 ms transform and opacity.
-- List reveal: 20–30 ms stagger per row, capped at 200 ms.
-- Mode transitions: preserve the capture field position while the content plane crossfades and shifts 8 px.
-- Moving a flash note into another capability animates a short terracotta trace from the selected item toward the Flow Spine destination.
-- Dragging a task uses a paper-lift shadow and a precise insertion rule.
-- Buttons and rows respond within 150–220 ms.
-- Animate only `transform` and `opacity`; fixed grain may be used at under 2% opacity.
-- Respect `prefers-reduced-motion`; all information must remain understandable without animation.
-- Avoid perpetual decorative motion. Only the active sync indicator may use a slow, subtle pulse.
+- 统一缓动曲线：`cubic-bezier(0.22, 1, 0.36, 1)`（快交互 `140ms`、浮层 `180ms`、抽屉 `220ms`）。
+- 仅对 `transform` 和 `opacity` 施加动画，不触发布局抖动；全局尊重 `prefers-reduced-motion`。
+- 禁止无意义的持续装饰动效；仅当 `data-sync="syncing"` 时允许同步状态点做克制的透明度微脉冲。
 
-## 7. Responsive Rules
+## 7. Anti-Patterns — Never Do
 
-- **Above 1024 px:** Flow Spine + Focus Canvas; Context Inspector overlays or occupies 320 px when open.
-- **768–1023 px:** Flow Spine reduces to 64 px and labels move to tooltips; inspector overlays the canvas.
-- **Below 768 px:** navigation becomes a compact bottom flow bar; canvas is single-column; inspector becomes a full-height sheet.
-- No horizontal page scrolling. Kanban alone may use an intentional contained horizontal scroller.
-- Touch targets are at least 44 × 44 px.
-- Typography uses `clamp()` and never drops body copy below 14 px.
-- Focus order follows visual order, and every primary workflow is keyboard accessible.
+- 禁止使用任何渐变背景（`linear-gradient` / `radial-gradient`）、毛玻璃（`backdrop-filter`）、霓虹发光或悬浮光斑。
+- 禁止使用纯黑 `#000000`、纯白 `#FFFFFF` 或装饰性 Emoji / `✦` 符号。
+- 禁止使用 `font-weight >= 700` 或小于 `12px` 的正文与标签文字（`<kbd>` 除外）。
+- 禁止使用原生 `<select>` 或 `<input type="date">`。
+- 禁止在主工作面板恢复 Win11 DWM 圆角或堆叠多层卡片套卡片（card-in-card）。
 
-## 8. Functional Principles
+## 8. Visual & Storage Ownership Convergence
 
-- Capture first, structure later.
-- Keep one dominant action per screen.
-- Preserve object continuity: a flash note converted to a task or bill keeps a visible source link.
-- Switching capabilities changes the destination context but not the capture behavior.
-- Disabled capabilities remove navigation, commands, search results, and conversion actions without deleting data.
-- Todo and Kanban represent the same task objects; completion and movement remain synchronized.
-- Search spans notes, tasks, projects, comments, tags, and bills, grouped by object type.
-- Destructive actions require confirmation where appropriate and expose undo.
-- Settings use progressive sections; feature toggles appear as a simple ordered capability list, not a grid of promotional cards.
-
-## 9. Anti-Patterns — Never Do
-
-- No visual reference to the existing SnapDo prototype.
-- No purple, blue-neon, pink, or multicolor gradients.
-- No pure black or pure white.
-- No emoji used as icons or decoration.
-- No Inter, Roboto, Arial, or serif typography.
-- No card wall, equal KPI grid, or three-column feature layout.
-- No permanent dense filter toolbar.
-- No filled pill navigation for the four core capabilities.
-- No colored left-border cards.
-- No glassmorphism, neon glow, oversized blur, or floating translucent blobs.
-- No huge corner radii, excessive shadows, or elevation without hierarchy.
-- No generic admin-dashboard sidebar.
-- No fabricated analytics or meaningless round-number statistics.
-- No AI copywriting clichés or English filler labels where concise Chinese copy is clearer.
-- No overlapping text and graphics.
-- No motion that changes layout dimensions or blocks interaction.
-
-## 10. Visual Ownership & Convergence
-
-There is **one** product visual source of truth: this file (`DESIGN.md`) plus `@fastflow/ui` (`packages/ui`).
-
-- **Single product frontend:** `apps/web` (React 19 + TypeScript + `@fastflow/ui`) is the sole product frontend consuming `DESIGN.md` tokens. All new screens, components, and accent decisions go into `apps/web` and `packages/ui`.
-- **Windows desktop shell (`apps/desktop`, Tauri 2):** Default interaction model is **persistent edge mini Dock + global shortcut summon + blur auto-hide**. Phase 1 will unify the Rust dual-window dock shell (preserved for reference on `exp/tapnow-dock-shell`) directly with `@fastflow/web` so desktop and web share one visual system and one codebase.
-- **Retired prototype & frozen skins (`archive/prototype-v8/`):** Legacy `snapdo-prototype-v4.html`, `fastflow-v8.js`, `fastflow-v8.css`, `fastflow-todoist-theme.css`, and `stitch-taskflow.css` are archived for interaction reference only and have exited the product mainline. Do not add product views, a second accent system, or a competing type ramp there.
-- **Frozen clients:** `apps/chrome-extension`, `apps/utools`, and `apps/mobile` (macOS / iPadOS) are frozen until Windows desktop + Web are stable.
-- Desktop teal/green host colors and legacy Inter/black leftovers are migration residue and must not be copied forward.
-
+- **唯一视觉规范与 Token 源**：本文件（`DESIGN.md`）+ `@fastflow/ui`（`packages/ui/src/tokens.css` & `tokens.ts`）。
+- **唯一产品前端**：`apps/web`（React 19 + TypeScript + Vite），由桌面端（`apps/desktop` Tauri 2）与 Web 端共同消费。
+- **双端持久化收口**：Windows 桌面端通过单一 `rusqlite (bundled)` 通道直连本地 `fastflow.sqlite3`（WAL + 外键 + 事务批处理），Web 端通过 IndexedDB 持久化；两端共享同一 `@fastflow/sync` outbox/cursor/tombstone 同步协议与 `server/api` 云端服务。
+- **归档与冻结边界**：`archive/prototype-v8/` 仅供历史参考；`apps/chrome-extension`、`apps/utools`、`apps/mobile` 处于冻结状态，不参与主线构建与视觉决策。
