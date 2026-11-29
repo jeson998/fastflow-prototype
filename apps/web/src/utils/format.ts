@@ -1,4 +1,4 @@
-import type { BillDirection, TaskRecurrence } from "@fastflow/domain";
+import type { BillDirection, BillFlowType, TaskRecurrence } from "@fastflow/domain";
 import { shiftDateByDays } from "@fastflow/domain";
 
 export const DEMO_TODAY = "2026-11-28";
@@ -14,8 +14,11 @@ export function formatMoney(amount: number): string {
   return `¥${moneyFormatter.format(safe)}`;
 }
 
-export function formatSignedMoney(amount: number, direction: BillDirection): string {
-  const sign = direction === "in" ? "+" : "\u2212";
+export function formatSignedMoney(amount: number, direction: BillDirection, flowType?: BillFlowType | null): string {
+  if (flowType === "transfer") {
+    return formatMoney(amount);
+  }
+  const sign = direction === "in" || flowType === "income" ? "+" : "\u2212";
   return `${sign}${formatMoney(amount)}`;
 }
 
@@ -34,6 +37,34 @@ export function shiftMonth(monthKey: string, delta: number): string {
   const [yearStr, monthStr] = monthKey.split("-");
   const date = new Date(Number(yearStr || 2026), Number(monthStr || 11) - 1 + delta, 1);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+
+export function getQuarterKeyFromMonth(monthKey: string): string {
+  const [yearStr, monthStr] = monthKey.split("-");
+  const year = Number(yearStr || 2026);
+  const month = Number(monthStr || 11);
+  const quarter = Math.floor((Math.max(1, Math.min(12, month)) - 1) / 3) + 1;
+  return `${year}-Q${quarter}`;
+}
+
+export function formatQuarterLabel(monthKey: string): string {
+  const [yearStr, monthStr] = monthKey.split("-");
+  const year = Number(yearStr || 2026);
+  const month = Number(monthStr || 11);
+  const quarter = Math.floor((Math.max(1, Math.min(12, month)) - 1) / 3) + 1;
+  return `${year}年 Q${quarter}`;
+}
+
+export function getQuarterMonths(monthKey: string): string[] {
+  const [yearStr, monthStr] = monthKey.split("-");
+  const year = Number(yearStr || 2026);
+  const month = Number(monthStr || 11);
+  const startMonth = Math.floor((Math.max(1, Math.min(12, month)) - 1) / 3) * 3 + 1;
+  return [0, 1, 2].map((offset) => `${year}-${String(startMonth + offset).padStart(2, "0")}`);
+}
+
+export function shiftQuarter(monthKey: string, deltaQuarters: number): string {
+  return shiftMonth(monthKey, deltaQuarters * 3);
 }
 
 export function formatDueBadge(dueDate: string | null): { text: string; overdue: boolean; isToday: boolean } | null {
@@ -110,7 +141,7 @@ export function formatRecurrenceLabel(recurrence: TaskRecurrence | null | undefi
 
 export function formatEstimateHours(hours: number | null | undefined): string | null {
   if (typeof hours !== "number" || !Number.isFinite(hours) || hours <= 0) return null;
-  return Number.isInteger(hours) ? `${hours}h` : `${hours}h`;
+  return `${hours}h`;
 }
 
 export function formatCommentTime(iso: string): string {

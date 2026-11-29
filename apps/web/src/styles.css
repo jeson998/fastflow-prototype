@@ -1796,7 +1796,7 @@ textarea:focus-visible {
 .ff-bill-row {
   position: relative;
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) 76px 104px;
+  grid-template-columns: 18px 20px minmax(0, 1fr) 82px 108px;
   align-items: center;
   gap: 8px;
   min-height: 44px;
@@ -1869,20 +1869,28 @@ textarea:focus-visible {
   flex-shrink: 0;
 }
 
+.ff-status-cell.is-draft .ff-status-dot,
 .ff-status-cell.is-pending .ff-status-dot,
-.ff-status-cell.is-approving .ff-status-dot {
+.ff-status-cell.is-approving .ff-status-dot,
+.ff-status-cell.is-pending_approval .ff-status-dot {
   background-color: var(--ff-warning);
 }
 
-.ff-status-cell.is-payout .ff-status-dot {
+.ff-status-cell.is-payout .ff-status-dot,
+.ff-status-cell.is-pending_payout .ff-status-dot {
   background-color: var(--ff-accent);
+}
+
+.ff-status-cell.is-rejected .ff-status-dot {
+  background-color: var(--ff-negative);
 }
 
 .ff-status-cell.is-reimbursed .ff-status-dot {
   background-color: var(--ff-positive);
 }
 
-.ff-status-cell.is-reconciled .ff-status-dot {
+.ff-status-cell.is-reconciled .ff-status-dot,
+.ff-status-cell.is-transfer .ff-status-dot {
   background-color: var(--ff-ink-secondary);
 }
 
@@ -1980,7 +1988,11 @@ textarea:focus-visible {
 }
 
 .ff-budget-bar-fill.is-warning {
-  background-color: var(--ff-accent);
+  background-color: var(--ff-warning);
+}
+
+.ff-budget-bar-fill.is-over {
+  background-color: var(--ff-negative);
 }
 
 .ff-budget-meta {
@@ -4267,6 +4279,429 @@ html[data-window="panel"] #root {
 .ff-template-step-day {
   color: var(--ff-ink-muted);
   white-space: nowrap;
+}
+
+/* =========================================================
+   Phase 3: Small-Team Finance & Accounting Deepening
+   ========================================================= */
+
+.ff-ledger-subbar-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ff-period-toggle {
+  flex-shrink: 0;
+}
+
+.ff-role-chip {
+  gap: 4px;
+}
+
+.ff-role-menu {
+  right: 0;
+  left: auto;
+  min-width: 156px;
+}
+
+.ff-ledger-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--ff-radius-xs);
+  background-color: var(--ff-cta-bg);
+  color: var(--ff-cta-ink);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: opacity var(--ff-duration-fast) var(--ff-ease);
+}
+
+.ff-ledger-quick-btn:hover {
+  opacity: 0.88;
+}
+
+.ff-ledger-context-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ff-rbac-notice {
+  font-size: 12px;
+  color: var(--ff-warning);
+  padding: 2px 8px;
+  border-radius: var(--ff-radius-xs);
+  background-color: var(--ff-warning-soft);
+}
+
+.ff-ink-negative {
+  color: var(--ff-negative);
+}
+
+.ff-ink-warning {
+  color: var(--ff-warning);
+}
+
+.ff-align-right {
+  text-align: right;
+}
+
+/* Project P&L & Budget Accounting Table */
+.ff-pnl-card {
+  padding: 16px;
+  border-radius: var(--ff-radius-md);
+  background-color: var(--ff-bg-surface);
+  border: 1px solid var(--ff-border-subtle);
+  box-shadow: var(--ff-shadow-card);
+}
+
+.ff-pnl-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ff-pnl-table {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--ff-border-subtle);
+}
+
+.ff-pnl-row {
+  display: grid;
+  grid-template-columns: minmax(96px, 1.1fr) repeat(3, minmax(84px, 0.9fr)) minmax(120px, 1.2fr) 36px;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ff-border-subtle);
+  font-size: 12px;
+  color: var(--ff-ink-primary);
+  cursor: pointer;
+  transition: background-color var(--ff-duration-fast) var(--ff-ease);
+}
+
+.ff-pnl-row.is-header {
+  min-height: 30px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  color: var(--ff-ink-muted);
+  font-weight: 500;
+  cursor: default;
+}
+
+.ff-pnl-row:not(.is-header):hover {
+  background-color: var(--ff-bg-canvas);
+}
+
+.ff-pnl-row.is-active {
+  background-color: var(--ff-accent-soft);
+}
+
+.ff-pnl-project-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ff-pnl-project-name {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ff-pnl-budget-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ff-pnl-budget-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.ff-thin-bar-fill.is-budget-normal {
+  background-color: var(--ff-ink-primary);
+}
+
+.ff-thin-bar-fill.is-budget-warning {
+  background-color: var(--ff-warning);
+}
+
+.ff-thin-bar-fill.is-budget-over {
+  background-color: var(--ff-negative);
+}
+
+/* Statement header, multi-select checkbox, and batch bar */
+.ff-statement-head-wrap {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ff-statement-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ff-bill-select-box {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid var(--ff-border-strong);
+  background-color: var(--ff-bg-surface);
+  color: var(--ff-cta-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.ff-bill-select-box.is-checked {
+  background-color: var(--ff-cta-bg);
+  border-color: var(--ff-cta-bg);
+}
+
+.ff-bill-select-box:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.ff-ledger-batch-bar {
+  position: sticky;
+  bottom: 0;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-radius: var(--ff-radius-sm);
+  background-color: var(--ff-bg-canvas);
+  border: 1px solid var(--ff-border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ff-batch-count {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ff-ink-primary);
+}
+
+.ff-batch-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ff-danger-text-btn {
+  color: var(--ff-negative);
+}
+
+/* Reimbursement Queue & Member Aggregation */
+.ff-reimburse-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: var(--ff-radius-sm);
+  background-color: var(--ff-bg-canvas);
+  border: 1px solid var(--ff-border-subtle);
+  font-size: 12px;
+}
+
+.ff-reimburse-summary-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ff-queue-mode-tabs {
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.ff-queue-mode-tabs .ff-seg-btn {
+  flex: 1;
+}
+
+.ff-queue-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ff-queue-action.is-danger {
+  color: var(--ff-negative);
+}
+
+.ff-queue-action.is-danger:hover {
+  border-color: var(--ff-negative);
+  color: var(--ff-negative);
+}
+
+.ff-queue-action.is-primary-outline {
+  border-color: var(--ff-accent);
+  color: var(--ff-accent);
+}
+
+.ff-member-reimburse-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--ff-ink-secondary);
+}
+
+/* Budget Settings Editor & Clickable Category Breakdown */
+.ff-budget-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ff-budget-head-right .ff-queue-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ff-budget-editor {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ff-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ff-budget-editor-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ff-ink-secondary);
+}
+
+.ff-budget-editor-row .ff-field-input {
+  width: 104px;
+  height: 28px;
+  text-align: right;
+}
+
+.ff-budget-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.ff-category-btn {
+  width: 100%;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border-radius: var(--ff-radius-xs);
+  text-align: left;
+  transition: background-color var(--ff-duration-fast) var(--ff-ease);
+}
+
+.ff-category-btn:hover {
+  background-color: var(--ff-bg-canvas);
+}
+
+.ff-category-btn.is-active {
+  background-color: var(--ff-accent-soft);
+}
+
+/* Quick Bill Modal */
+.ff-quick-bill-modal {
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(660px, calc(100vh - 40px));
+  border-radius: var(--ff-radius-md);
+  background-color: var(--ff-bg-surface);
+  border: 1px solid var(--ff-border-strong);
+  box-shadow: var(--ff-shadow-popover);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ff-quick-bill-form {
+  padding: 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ff-quick-bill-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ff-quick-bill-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ff-quick-bill-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ff-border-subtle);
+}
+
+/* Inspector Phase 3 extensions */
+.ff-inspector-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ff-inspector-col-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ff-inspector-action-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.ff-audit-trail {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--ff-radius-xs);
+  background-color: var(--ff-bg-canvas);
+  border: 1px solid var(--ff-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--ff-ink-secondary);
 }
 
 @media (prefers-reduced-motion: reduce) {

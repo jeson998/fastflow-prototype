@@ -1,12 +1,22 @@
 import { parseCapture, type CaptureResult } from "@fastflow/ai";
 import { createBill, createNote, createTask } from "@fastflow/application";
 import {
+  DEFAULT_FINANCE_BUDGETS,
+  canCreateBill,
   createNextRecurringTask,
+  exportBillsToCsv,
+  isReimbursementPending,
+  normalizeReimbursementStatus,
+  resolveBillFlowType,
+  resolveBillScope,
   shiftDateByDays,
+  transitionReimbursementBill,
   type Bill,
+  type FinanceBudgetConfig,
   type Note,
   type Task,
   type TaskColumn,
+  type WorkspaceFinanceRole,
 } from "@fastflow/domain";
 import { exportWorkspace, importWorkspace } from "@fastflow/storage";
 import {
@@ -43,6 +53,7 @@ import { KanbanView, type KanbanTaskPatch } from "./components/KanbanView";
 import { KeycapBar } from "./components/KeycapBar";
 import { LedgerView } from "./components/LedgerView";
 import { NotesView } from "./components/NotesView";
+import { QuickBillModal, type QuickBillSubmitPayload } from "./components/QuickBillModal";
 import { ScheduleView } from "./components/ScheduleView";
 import { SyncPopover } from "./components/SyncPopover";
 import { TemplatesModal } from "./components/TemplatesModal";
@@ -55,6 +66,7 @@ import {
   type BillExtra,
   type HostMode,
   type InspectorSelection,
+  type LedgerPeriodMode,
   type LedgerScope,
   type LedgerTypeFilter,
   type ReimbursementStatus,
@@ -91,15 +103,37 @@ function readInitialHost(): HostMode {
   return "desktop-panel";
 }
 
-interface UndoHistoryEntry {
-  label: string;
-  beforeTasks: Task[];
-  beforeTaskExtras: Record<string, TaskExtra>;
-  afterTasks: Task[];
-  afterTaskExtras: Record<string, TaskExtra>;
-}
+type UndoHistoryEntry =
+  | {
+      kind?: "tasks";
+      label: string;
+      beforeTasks: Task[];
+      beforeTaskExtras: Record<string, TaskExtra>;
+      afterTasks: Task[];
+      afterTaskExtras: Record<string, TaskExtra>;
+    }
+  | {
+      kind: "bills";
+      label: string;
+      beforeBills: Bill[];
+      beforeBillExtras: Record<string, BillExtra>;
+      afterBills: Bill[];
+      afterBillExtras: Record<string, BillExtra>;
+    };
 
 const MAX_UNDO_DEPTH = 40;
+
+function cloneBills(list: Bill[]): Bill[] {
+  return list.map((item) => ({ ...item }));
+}
+
+function cloneBillExtras(extras: Record<string, BillExtra>): Record<string, BillExtra> {
+  const out: Record<string, BillExtra> = {};
+  for (const [id, extra] of Object.entries(extras)) {
+    out[id] = { ...extra };
+  }
+  return out;
+}
 
 function cloneTasks(list: Task[]): Task[] {
   return list.map((item) => ({
@@ -144,12 +178,26 @@ function attachTaskExtra(task: Task, extra?: TaskExtra): Task {
 
 function attachBillExtra(bill: Bill, extra?: BillExtra): Bill {
   if (!extra) return bill;
+  const status = normalizeReimbursementStatus(extra.reimbursementStatus);
+  const flowType = extra.flowType ?? resolveBillFlowType({ ...bill, reimbursementStatus: status });
+  const occurredOn = bill.occurredOn ?? bill.date;
   return {
     ...bill,
+    date: occurredOn,
+    occurredOn,
+    flowType,
+    type: bill.direction === "in" ? "income" : "expense",
     scope: extra.scope,
-    reimbursementStatus: extra.reimbursementStatus,
+    account: extra.account ?? bill.account,
+    targetAccount: flowType === "transfer" ? (extra.targetAccount ?? bill.targetAccount) : undefined,
+    reimbursementStatus: status,
+    invoiceNo: extra.invoiceNo !== undefined ? extra.invoiceNo : bill.invoiceNo,
     receiptNote: extra.receiptNote,
     payerId: extra.payerId,
+    approvedBy: extra.approvedBy !== undefined ? extra.approvedBy : bill.approvedBy,
+    approvedAt: extra.approvedAt !== undefined ? extra.approvedAt : bill.approvedAt,
+    paidAt: extra.paidAt !== undefined ? extra.paidAt : bill.paidAt,
+    reconciledAt: extra.reconciledAt !== undefined ? extra.reconciledAt : bill.reconciledAt,
   };
 }
 
@@ -193,14 +241,26 @@ function reconcileMetaFromEntities(
       bill.scope !== undefined ||
       bill.reimbursementStatus !== undefined ||
       bill.receiptNote !== undefined ||
-      bill.payerId !== undefined
+      bill.payerId !== undefined ||
+      bill.flowType !== undefined ||
+      bill.account !== undefined ||
+      bill.invoiceNo !== undefined
     ) {
       const existing = billExtras[bill.id];
+      const status = normalizeReimbursementStatus(bill.reimbursementStatus ?? existing?.reimbursementStatus);
       billExtras[bill.id] = {
-        scope: bill.scope ?? existing?.scope ?? (bill.projectId ? "project" : "team"),
-        reimbursementStatus: bill.reimbursementStatus ?? existing?.reimbursementStatus ?? "none",
+        scope: bill.scope ?? existing?.scope ?? resolveBillScope(bill),
+        flowType: bill.flowType ?? existing?.flowType ?? resolveBillFlowType({ ...bill, reimbursementStatus: status }),
+        account: bill.account ?? existing?.account,
+        targetAccount: bill.targetAccount ?? existing?.targetAccount,
+        reimbursementStatus: status,
+        invoiceNo: bill.invoiceNo !== undefined ? bill.invoiceNo : existing?.invoiceNo,
         receiptNote: bill.receiptNote !== undefined ? bill.receiptNote : (existing?.receiptNote ?? ""),
         payerId: bill.payerId ?? existing?.payerId ?? bill.ownerId,
+        approvedBy: bill.approvedBy ?? existing?.approvedBy,
+        approvedAt: bill.approvedAt ?? existing?.approvedAt,
+        paidAt: bill.paidAt ?? existing?.paidAt,
+        reconciledAt: bill.reconciledAt ?? existing?.reconciledAt,
       };
     }
   }
@@ -243,6 +303,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   const [ledgerScope, setLedgerScope] = useState<LedgerScope>("team");
   const [ledgerProjectId, setLedgerProjectId] = useState<string>("p-core");
   const [ledgerMonth, setLedgerMonth] = useState<string>(DEMO_MONTH);
+  const [ledgerPeriodMode, setLedgerPeriodMode] = useState<LedgerPeriodMode>("month");
   const [ledgerTypeFilter, setLedgerTypeFilter] = useState<LedgerTypeFilter>("all");
 
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -253,6 +314,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   const [selection, setSelection] = useState<InspectorSelection>(null);
   const [commandOpen, setCommandOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [quickBillOpen, setQuickBillOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
   const [undoToast, setUndoToast] = useState<string | null>(null);
 
@@ -284,6 +346,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   const sessionRef = useRef<AuthSession | null>(null);
   const apiUrlRef = useRef<string>(apiUrl);
   const tasksRef = useRef<Task[]>(tasks);
+  const billsRef = useRef<Bill[]>(bills);
   const metaRef = useRef<WorkspaceMetaStore>(meta);
   const undoStackRef = useRef<UndoHistoryEntry[]>([]);
   const redoStackRef = useRef<UndoHistoryEntry[]>([]);
@@ -293,6 +356,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   sessionRef.current = session;
   apiUrlRef.current = apiUrl;
   tasksRef.current = tasks;
+  billsRef.current = bills;
   metaRef.current = meta;
 
   function showToast(message: string) {
@@ -515,6 +579,8 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       if (event.key === "Escape") {
         if (commandOpen) {
           setCommandOpen(false);
+        } else if (quickBillOpen) {
+          setQuickBillOpen(false);
         } else if (templatesOpen) {
           setTemplatesOpen(false);
         } else if (syncOpen) {
@@ -542,7 +608,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [captureText, commandOpen, hostMode, isNativePanel, panelOpen, selection, syncOpen, templatesOpen]);
+  }, [captureText, commandOpen, hostMode, isNativePanel, panelOpen, quickBillOpen, selection, syncOpen, templatesOpen]);
 
   async function synchronize(activeSession = sessionRef.current, targetUrl = apiUrlRef.current) {
     if (!activeSession) {
@@ -715,27 +781,52 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         await enqueueChange("note", note, { triggerSync: false });
         showToast("已记录至闪念箱");
       } else {
+        if (!canCreateBill(activeRole)) {
+          throw new Error("当前为只读角色（Viewer），无法新增财务流水");
+        }
         const amountValue = item.amount ?? 0;
         if (amountValue <= 0) {
           throw new Error("转为账单需要包含有效金额，例如 48.5 或 1200元");
         }
+        const flowType =
+          item.flowType ?? (item.direction === "in" ? "income" : item.reimbursable ? "reimbursement" : "expense");
+        const isReimb = flowType === "reimbursement" || item.reimbursable;
+        const resolvedScope: LedgerScope =
+          activeRole === "member" && !isReimb
+            ? "personal"
+            : projectId
+              ? "project"
+              : (item.billScope ?? (isReimb ? "team" : ledgerScope));
+        const resolvedDate = item.dueText ? (resolveDueTextToDate(item.dueText) ?? DEMO_TODAY) : DEMO_TODAY;
         const created = await createBill(
           {
             title: item.title || trimmed,
             amount: amountValue,
-            direction: item.direction ?? "out",
+            direction: item.direction ?? (flowType === "income" ? "in" : "out"),
+            flowType,
             category: item.category ?? undefined,
-            projectId,
+            projectId: flowType === "transfer" ? null : projectId,
             ownerId: memberId,
-            date: DEMO_TODAY,
+            date: resolvedDate,
+            occurredOn: resolvedDate,
+            scope: resolvedScope,
+            account: item.account ?? (isReimb ? "个人垫付" : "对公账户"),
+            targetAccount: flowType === "transfer" ? (item.targetAccount ?? "支付宝") : undefined,
+            reimbursementStatus: isReimb ? "pending_approval" : "none",
+            invoiceNo: item.invoiceNo ?? undefined,
+            receiptNote: isReimb ? "快速捕获标记为待报销" : "",
+            payerId: memberId,
           },
           { billRepository, ...common },
         );
-        const scope: LedgerScope = projectId ? "project" : item.reimbursable ? "team" : ledgerScope;
         const extra: BillExtra = {
-          scope,
-          reimbursementStatus: item.reimbursable ? "approving" : "none",
-          receiptNote: item.reimbursable ? "快速捕获标记为待报销" : "",
+          scope: resolvedScope,
+          flowType,
+          account: created.account,
+          targetAccount: created.targetAccount,
+          reimbursementStatus: isReimb ? "pending_approval" : "none",
+          invoiceNo: created.invoiceNo,
+          receiptNote: isReimb ? "快速捕获标记为待报销" : "",
           payerId: memberId,
         };
         const bill: Bill = { ...attachBillExtra(created, extra), updatedAt: created.createdAt };
@@ -812,13 +903,58 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     return normalizedTargets;
   }
 
+  async function applyBillStateSnapshot(targetBills: Bill[], targetExtras: Record<string, BillExtra>): Promise<Bill[]> {
+    const currentList = billsRef.current;
+    const currentMap = new Map(currentList.map((item) => [item.id, item]));
+    const targetMap = new Map(targetBills.map((item) => [item.id, item]));
+    const nowIso = new Date().toISOString();
+
+    const normalizedTargets: Bill[] = [];
+    for (const item of targetBills) {
+      const existing = currentMap.get(item.id);
+      const attached = attachBillExtra(item, targetExtras[item.id]);
+      const changed = !existing || JSON.stringify(existing) !== JSON.stringify(attached);
+      if (changed) {
+        const bumped: Bill = {
+          ...attached,
+          updatedAt: nowIso,
+          version: Math.max(existing?.version ?? 0, attached.version) + 1,
+          deviceId: sessionRef.current?.deviceId ?? attached.deviceId,
+        };
+        await billRepository.save(bumped);
+        await enqueueChange("bill", bumped, { operation: "upsert", triggerSync: false });
+        normalizedTargets.push(bumped);
+      } else {
+        normalizedTargets.push(existing);
+      }
+    }
+
+    for (const existing of currentList) {
+      if (!targetMap.has(existing.id)) {
+        await billRepository.remove(existing.id);
+        await enqueueChange("bill", existing, { operation: "delete", triggerSync: false });
+      }
+    }
+
+    setBills(normalizedTargets);
+    billsRef.current = normalizedTargets;
+    updateMeta((prev) => ({ ...prev, billExtras: cloneBillExtras(targetExtras) }));
+    setSelection((prev) => (prev?.type === "bill" && !targetMap.has(prev.id) ? null : prev));
+    void synchronize();
+    return normalizedTargets;
+  }
+
   async function handleUndo() {
     const stack = undoStackRef.current;
     if (stack.length === 0) return;
     const entry = stack[stack.length - 1]!;
     undoStackRef.current = stack.slice(0, -1);
     redoStackRef.current = [...redoStackRef.current.slice(-(MAX_UNDO_DEPTH - 1)), entry];
-    await applyTaskStateSnapshot(entry.beforeTasks, entry.beforeTaskExtras);
+    if (entry.kind === "bills") {
+      await applyBillStateSnapshot(entry.beforeBills, entry.beforeBillExtras);
+    } else {
+      await applyTaskStateSnapshot(entry.beforeTasks, entry.beforeTaskExtras);
+    }
     setUndoToast(null);
     showToast(`已撤销：${entry.label}`);
   }
@@ -829,7 +965,11 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     const entry = stack[stack.length - 1]!;
     redoStackRef.current = stack.slice(0, -1);
     undoStackRef.current = [...undoStackRef.current.slice(-(MAX_UNDO_DEPTH - 1)), entry];
-    await applyTaskStateSnapshot(entry.afterTasks, entry.afterTaskExtras);
+    if (entry.kind === "bills") {
+      await applyBillStateSnapshot(entry.afterBills, entry.afterBillExtras);
+    } else {
+      await applyTaskStateSnapshot(entry.afterTasks, entry.afterTaskExtras);
+    }
     showUndoNotice(`已重做：${entry.label}`);
   }
 
@@ -1322,21 +1462,41 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   }
 
   async function updateBill(bill: Bill, extraPatch?: Partial<BillExtra>) {
-    const currentExtra: BillExtra = meta.billExtras[bill.id] ?? {
-      scope: bill.scope ?? (bill.projectId ? "project" : "team"),
-      reimbursementStatus: bill.reimbursementStatus ?? "none",
+    const currentExtra: BillExtra = metaRef.current.billExtras[bill.id] ?? {
+      scope: bill.scope ?? resolveBillScope(bill),
+      flowType: bill.flowType ?? resolveBillFlowType(bill),
+      account: bill.account,
+      targetAccount: bill.targetAccount,
+      reimbursementStatus: normalizeReimbursementStatus(bill.reimbursementStatus),
+      invoiceNo: bill.invoiceNo,
       receiptNote: bill.receiptNote ?? "",
       payerId: bill.payerId ?? bill.ownerId,
+      approvedBy: bill.approvedBy,
+      approvedAt: bill.approvedAt,
+      paidAt: bill.paidAt,
+      reconciledAt: bill.reconciledAt,
     };
-    const nextExtra = extraPatch ? { ...currentExtra, ...extraPatch } : currentExtra;
+    const nextExtra: BillExtra = extraPatch
+      ? {
+          ...currentExtra,
+          ...extraPatch,
+          reimbursementStatus: normalizeReimbursementStatus(
+            extraPatch.reimbursementStatus ?? currentExtra.reimbursementStatus,
+          ),
+        }
+      : currentExtra;
     const updated: Bill = {
       ...attachBillExtra(bill, nextExtra),
       updatedAt: new Date().toISOString(),
       version: bill.version + 1,
-      deviceId: session?.deviceId ?? bill.deviceId,
+      deviceId: sessionRef.current?.deviceId ?? bill.deviceId,
     };
     await billRepository.save(updated);
-    setBills((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    setBills((prev) => {
+      const next = prev.map((item) => (item.id === updated.id ? updated : item));
+      billsRef.current = next;
+      return next;
+    });
     if (extraPatch) {
       updateMeta((prev) => ({
         ...prev,
@@ -1346,18 +1506,337 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     await enqueueChange("bill", updated);
   }
 
-  function advanceReimbursement(billId: string, nextStatus: ReimbursementStatus) {
-    const bill = bills.find((item) => item.id === billId);
-    if (!bill) return;
-    void updateBill(bill, { reimbursementStatus: nextStatus });
-    showToast(`报销状态已推进`);
+  async function handleQuickBillCreate(payload: QuickBillSubmitPayload) {
+    if (!canCreateBill(activeRole)) return;
+    const beforeBills = cloneBills(billsRef.current);
+    const beforeBillExtras = cloneBillExtras(metaRef.current.billExtras);
+    const direction = payload.flowType === "income" ? "in" : "out";
+    const status: ReimbursementStatus = payload.flowType === "reimbursement" ? "pending_approval" : "none";
+    const created = await createBill(
+      {
+        title: payload.title,
+        amount: payload.amount,
+        direction,
+        flowType: payload.flowType,
+        category: payload.category,
+        projectId: payload.projectId,
+        ownerId: payload.payerId,
+        date: payload.occurredOn,
+        occurredOn: payload.occurredOn,
+        scope: payload.scope,
+        account: payload.account,
+        targetAccount: payload.targetAccount,
+        reimbursementStatus: status,
+        invoiceNo: payload.invoiceNo || undefined,
+        receiptNote: payload.receiptNote,
+        payerId: payload.payerId,
+      },
+      {
+        billRepository,
+        idGenerator: { next: createId },
+        clock: { now: () => new Date() },
+        deviceId: sessionRef.current?.deviceId ?? null,
+      },
+    );
+    const extra: BillExtra = {
+      scope: payload.scope,
+      flowType: payload.flowType,
+      account: payload.account,
+      targetAccount: payload.targetAccount,
+      reimbursementStatus: status,
+      invoiceNo: payload.invoiceNo || undefined,
+      receiptNote: payload.receiptNote,
+      payerId: payload.payerId,
+    };
+    const bill: Bill = { ...attachBillExtra(created, extra), updatedAt: created.createdAt };
+    await billRepository.save(bill);
+    const nextBills = [bill, ...beforeBills];
+    const nextBillExtras = { ...beforeBillExtras, [bill.id]: extra };
+    setBills(nextBills);
+    billsRef.current = nextBills;
+    updateMeta((prev) => ({ ...prev, billExtras: nextBillExtras }));
+    await enqueueChange("bill", bill);
+    pushUndoHistory({
+      kind: "bills",
+      label: `已记账「${bill.title.slice(0, 14)}」`,
+      beforeBills,
+      beforeBillExtras,
+      afterBills: cloneBills(nextBills),
+      afterBillExtras: cloneBillExtras(nextBillExtras),
+    });
+  }
+
+  async function advanceReimbursement(billId: string, nextStatus: ReimbursementStatus, note?: string) {
+    const beforeBills = cloneBills(billsRef.current);
+    const beforeBillExtras = cloneBillExtras(metaRef.current.billExtras);
+    const target = beforeBills.find((item) => item.id === billId);
+    if (!target) return;
+    const nowIso = new Date().toISOString();
+    const currentExtra: BillExtra = beforeBillExtras[billId] ?? {
+      scope: target.scope ?? resolveBillScope(target),
+      flowType: target.flowType ?? resolveBillFlowType(target),
+      account: target.account,
+      targetAccount: target.targetAccount,
+      reimbursementStatus: normalizeReimbursementStatus(target.reimbursementStatus),
+      invoiceNo: target.invoiceNo,
+      receiptNote: target.receiptNote ?? "",
+      payerId: target.payerId ?? target.ownerId,
+      approvedBy: target.approvedBy,
+      approvedAt: target.approvedAt,
+      paidAt: target.paidAt,
+      reconciledAt: target.reconciledAt,
+    };
+    const transitioned = transitionReimbursementBill(attachBillExtra(target, currentExtra), nextStatus, {
+      actorName: currentMember.name,
+      nowIso,
+      note,
+    });
+    const nextExtra: BillExtra = {
+      ...currentExtra,
+      flowType: transitioned.flowType ?? currentExtra.flowType,
+      reimbursementStatus: nextStatus,
+      receiptNote: transitioned.receiptNote ?? currentExtra.receiptNote,
+      approvedBy: transitioned.approvedBy,
+      approvedAt: transitioned.approvedAt,
+      paidAt: transitioned.paidAt,
+      reconciledAt: transitioned.reconciledAt,
+    };
+    const updated: Bill = {
+      ...attachBillExtra(transitioned, nextExtra),
+      version: target.version + 1,
+      deviceId: sessionRef.current?.deviceId ?? target.deviceId,
+    };
+    await billRepository.save(updated);
+    const nextBills = beforeBills.map((item) => (item.id === updated.id ? updated : item));
+    const nextExtras = { ...beforeBillExtras, [billId]: nextExtra };
+    setBills(nextBills);
+    billsRef.current = nextBills;
+    updateMeta((prev) => ({ ...prev, billExtras: nextExtras }));
+    await enqueueChange("bill", updated);
+    pushUndoHistory({
+      kind: "bills",
+      label: `报销状态已更新：${target.title.slice(0, 12)}`,
+      beforeBills,
+      beforeBillExtras,
+      afterBills: cloneBills(nextBills),
+      afterBillExtras: cloneBillExtras(nextExtras),
+    });
+  }
+
+  async function settleMemberPayouts(_memberId: string, memberName: string, billIds: string[]) {
+    if (billIds.length === 0) return;
+    const idSet = new Set(billIds);
+    const beforeBills = cloneBills(billsRef.current);
+    const beforeBillExtras = cloneBillExtras(metaRef.current.billExtras);
+    const nextExtras = cloneBillExtras(beforeBillExtras);
+    const nowIso = new Date().toISOString();
+
+    const nextBills: Bill[] = [];
+    for (const item of beforeBills) {
+      if (!idSet.has(item.id)) {
+        nextBills.push(item);
+        continue;
+      }
+      const currentExtra: BillExtra = nextExtras[item.id] ?? {
+        scope: item.scope ?? resolveBillScope(item),
+        flowType: item.flowType ?? resolveBillFlowType(item),
+        account: item.account,
+        targetAccount: item.targetAccount,
+        reimbursementStatus: normalizeReimbursementStatus(item.reimbursementStatus),
+        invoiceNo: item.invoiceNo,
+        receiptNote: item.receiptNote ?? "",
+        payerId: item.payerId ?? item.ownerId,
+        approvedBy: item.approvedBy,
+        approvedAt: item.approvedAt,
+        paidAt: item.paidAt,
+        reconciledAt: item.reconciledAt,
+      };
+      const transitioned = transitionReimbursementBill(attachBillExtra(item, currentExtra), "reimbursed", {
+        actorName: currentMember.name,
+        nowIso,
+      });
+      const updatedExtra: BillExtra = {
+        ...currentExtra,
+        reimbursementStatus: "reimbursed",
+        approvedBy: transitioned.approvedBy,
+        paidAt: transitioned.paidAt,
+      };
+      nextExtras[item.id] = updatedExtra;
+      const updated: Bill = {
+        ...attachBillExtra(transitioned, updatedExtra),
+        version: item.version + 1,
+        deviceId: sessionRef.current?.deviceId ?? item.deviceId,
+      };
+      await billRepository.save(updated);
+      await enqueueChange("bill", updated, { triggerSync: false });
+      nextBills.push(updated);
+    }
+
+    setBills(nextBills);
+    billsRef.current = nextBills;
+    updateMeta((prev) => ({ ...prev, billExtras: nextExtras }));
+    void synchronize();
+    pushUndoHistory({
+      kind: "bills",
+      label: `已结清 ${memberName} ${billIds.length} 笔待打款`,
+      beforeBills,
+      beforeBillExtras,
+      afterBills: cloneBills(nextBills),
+      afterBillExtras: cloneBillExtras(nextExtras),
+    });
+  }
+
+  async function batchReconcileBills(billIds: string[]) {
+    if (billIds.length === 0) return;
+    const idSet = new Set(billIds);
+    const beforeBills = cloneBills(billsRef.current);
+    const beforeBillExtras = cloneBillExtras(metaRef.current.billExtras);
+    const nextExtras = cloneBillExtras(beforeBillExtras);
+    const nowIso = new Date().toISOString();
+
+    const nextBills: Bill[] = [];
+    for (const item of beforeBills) {
+      if (!idSet.has(item.id)) {
+        nextBills.push(item);
+        continue;
+      }
+      const currentExtra: BillExtra = nextExtras[item.id] ?? {
+        scope: item.scope ?? resolveBillScope(item),
+        flowType: item.flowType ?? resolveBillFlowType(item),
+        account: item.account,
+        targetAccount: item.targetAccount,
+        reimbursementStatus: normalizeReimbursementStatus(item.reimbursementStatus),
+        invoiceNo: item.invoiceNo,
+        receiptNote: item.receiptNote ?? "",
+        payerId: item.payerId ?? item.ownerId,
+        approvedBy: item.approvedBy,
+        approvedAt: item.approvedAt,
+        paidAt: item.paidAt,
+        reconciledAt: item.reconciledAt,
+      };
+      const transitioned = transitionReimbursementBill(attachBillExtra(item, currentExtra), "reconciled", {
+        actorName: currentMember.name,
+        nowIso,
+      });
+      const updatedExtra: BillExtra = {
+        ...currentExtra,
+        reimbursementStatus: "reconciled",
+        reconciledAt: transitioned.reconciledAt,
+      };
+      nextExtras[item.id] = updatedExtra;
+      const updated: Bill = {
+        ...attachBillExtra(transitioned, updatedExtra),
+        version: item.version + 1,
+        deviceId: sessionRef.current?.deviceId ?? item.deviceId,
+      };
+      await billRepository.save(updated);
+      await enqueueChange("bill", updated, { triggerSync: false });
+      nextBills.push(updated);
+    }
+
+    setBills(nextBills);
+    billsRef.current = nextBills;
+    updateMeta((prev) => ({ ...prev, billExtras: nextExtras }));
+    void synchronize();
+    pushUndoHistory({
+      kind: "bills",
+      label: `已批量标记 ${billIds.length} 笔流水为已对账`,
+      beforeBills,
+      beforeBillExtras,
+      afterBills: cloneBills(nextBills),
+      afterBillExtras: cloneBillExtras(nextExtras),
+    });
+  }
+
+  async function batchDeleteBills(billIds: string[]) {
+    if (billIds.length === 0) return;
+    const idSet = new Set(billIds);
+    const beforeBills = cloneBills(billsRef.current);
+    const beforeBillExtras = cloneBillExtras(metaRef.current.billExtras);
+    const toDelete = beforeBills.filter((item) => idSet.has(item.id));
+    for (const item of toDelete) {
+      await billRepository.remove(item.id);
+      await enqueueChange("bill", item, { operation: "delete", triggerSync: false });
+    }
+    const nextBills = beforeBills.filter((item) => !idSet.has(item.id));
+    setBills(nextBills);
+    billsRef.current = nextBills;
+    if (selection?.type === "bill" && idSet.has(selection.id)) setSelection(null);
+    void synchronize();
+    pushUndoHistory({
+      kind: "bills",
+      label: `已批量删除 ${toDelete.length} 笔财务流水`,
+      beforeBills,
+      beforeBillExtras,
+      afterBills: cloneBills(nextBills),
+      afterBillExtras: cloneBillExtras(beforeBillExtras),
+    });
+  }
+
+  function handleSaveBudgets(config: FinanceBudgetConfig) {
+    updateMeta((prev) => ({
+      ...prev,
+      budgetConfig: config,
+      projects: prev.projects.map((p) => ({
+        ...p,
+        monthlyBudget: config.projectBudgets[p.id] ?? p.monthlyBudget,
+      })),
+    }));
+    showToast("已保存团队与项目预算配置");
+  }
+
+  function handleDemoRoleChange(nextRole: WorkspaceFinanceRole) {
+    updateMeta((prev) => ({ ...prev, demoRole: nextRole }));
+    showToast(`已切换财务权限视图：${nextRole.toUpperCase()}`);
+  }
+
+  function handleExportCsv(billsToExport: Bill[], info: { scopeLabel: string; periodLabel: string }) {
+    const csv = exportBillsToCsv(billsToExport, {
+      projects: metaRef.current.projects,
+      members: metaRef.current.members,
+    });
+    if (isNativePanel) void panelSetBlurLock(true);
+    try {
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `fastflow-ledger-${info.scopeLabel}-${info.periodLabel}.csv`;
+      anchor.click();
+      window.setTimeout(() => {
+        URL.revokeObjectURL(url);
+        if (isNativePanel) void panelSetBlurLock(false);
+      }, 600);
+      showToast(`已导出 CSV 对账单（${billsToExport.length} 笔）`);
+    } catch {
+      if (isNativePanel) void panelSetBlurLock(false);
+      showToast("导出 CSV 失败");
+    }
+  }
+
+  function handleJumpToProjectBoard(projectId: string) {
+    setSelectedProjectFilter(projectId);
+    setView("board");
+    setSelection(null);
   }
 
   async function deleteBill(bill: Bill) {
+    const beforeBills = cloneBills(billsRef.current);
+    const beforeBillExtras = cloneBillExtras(metaRef.current.billExtras);
     await billRepository.remove(bill.id);
-    setBills((prev) => prev.filter((item) => item.id !== bill.id));
+    const nextBills = beforeBills.filter((item) => item.id !== bill.id);
+    setBills(nextBills);
+    billsRef.current = nextBills;
     if (selection?.type === "bill" && selection.id === bill.id) setSelection(null);
     await enqueueChange("bill", bill, { operation: "delete" });
+    pushUndoHistory({
+      kind: "bills",
+      label: `已删除流水「${bill.title.slice(0, 14)}」`,
+      beforeBills,
+      beforeBillExtras,
+      afterBills: cloneBills(nextBills),
+      afterBillExtras: cloneBillExtras(beforeBillExtras),
+    });
   }
 
   async function updateNote(note: Note) {
@@ -1453,7 +1932,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     );
     const extra: BillExtra = {
       scope: projectId ? "project" : "team",
-      reimbursementStatus: "approving",
+      flowType: "reimbursement",
+      account: "个人垫付",
+      reimbursementStatus: "pending_approval",
       receiptNote: `由闪念转换：${note.content}`,
       payerId: "me",
     };
@@ -1654,13 +2135,26 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   const inboxNoteCount = useMemo(() => notes.filter((item) => item.status === "inbox").length, [notes]);
   const pendingReimburseCount = useMemo(
     () =>
-      bills.filter((bill) => {
-        const status = meta.billExtras[bill.id]?.reimbursementStatus;
-        return status === "pending" || status === "approving" || status === "payout";
-      }).length,
+      bills.filter((bill) =>
+        isReimbursementPending(meta.billExtras[bill.id]?.reimbursementStatus ?? bill.reimbursementStatus),
+      ).length,
     [bills, meta.billExtras],
   );
   const currentMember = meta.members[0] ?? DEFAULT_MEMBERS[0]!;
+  const syncedWorkspace = useMemo(
+    () => (session ? (workspaces.find((ws) => ws.id === session.workspaceId) ?? null) : null),
+    [session, workspaces],
+  );
+  const activeRole: WorkspaceFinanceRole = syncedWorkspace?.role ?? meta.demoRole ?? "owner";
+  const isServerRoleLocked = Boolean(syncedWorkspace);
+  const activeBudgetConfig: FinanceBudgetConfig = useMemo(() => {
+    const base = meta.budgetConfig ?? DEFAULT_FINANCE_BUDGETS;
+    const projectBudgets: Record<string, number> = { ...base.projectBudgets };
+    for (const p of meta.projects) {
+      if (projectBudgets[p.id] === undefined) projectBudgets[p.id] = p.monthlyBudget;
+    }
+    return { ...base, projectBudgets };
+  }, [meta.budgetConfig, meta.projects]);
   const isBoardWide = hostMode === "desktop-panel" && (view === "board" || view === "schedule");
 
   return (
@@ -1922,21 +2416,39 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                   billExtras={meta.billExtras}
                   projects={meta.projects}
                   members={meta.members}
+                  currentMember={currentMember}
+                  activeRole={activeRole}
+                  isServerRoleLocked={isServerRoleLocked}
+                  budgetConfig={activeBudgetConfig}
                   scope={ledgerScope}
                   scopeProjectId={ledgerProjectId}
                   monthKey={ledgerMonth}
+                  periodMode={ledgerPeriodMode}
                   typeFilter={ledgerTypeFilter}
                   selectedBillId={selection?.type === "bill" ? selection.id : null}
                   onScopeChange={setLedgerScope}
                   onScopeProjectChange={setLedgerProjectId}
                   onMonthChange={setLedgerMonth}
+                  onPeriodModeChange={setLedgerPeriodMode}
                   onTypeFilterChange={setLedgerTypeFilter}
+                  onRoleChange={handleDemoRoleChange}
                   onSelectBill={(billId) =>
                     setSelection((prev) =>
                       prev?.type === "bill" && prev.id === billId ? null : { type: "bill", id: billId },
                     )
                   }
-                  onAdvanceReimbursement={advanceReimbursement}
+                  onOpenQuickBill={() => setQuickBillOpen(true)}
+                  onExportCsv={handleExportCsv}
+                  onAdvanceReimbursement={(billId, nextStatus, note) =>
+                    void advanceReimbursement(billId, nextStatus, note)
+                  }
+                  onSettleMemberPayouts={(memberId, memberName, ids) =>
+                    void settleMemberPayouts(memberId, memberName, ids)
+                  }
+                  onBatchReconcileBills={(ids) => void batchReconcileBills(ids)}
+                  onBatchDeleteBills={(ids) => void batchDeleteBills(ids)}
+                  onSaveBudgets={handleSaveBudgets}
+                  onJumpToProjectBoard={handleJumpToProjectBoard}
                 />
               ) : null}
 
@@ -1971,11 +2483,15 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                 projects={meta.projects}
                 members={meta.members}
                 currentMember={currentMember}
+                activeRole={activeRole}
                 onClose={() => setSelection(null)}
                 onUpdateTask={(task, patch) => void updateTask(task, patch)}
                 onDeleteTask={(task) => void deleteTask(task)}
                 onSaveAsTemplate={handleSaveAsTemplate}
                 onUpdateBill={(bill, patch) => void updateBill(bill, patch)}
+                onAdvanceReimbursement={(billId, nextStatus, note) =>
+                  void advanceReimbursement(billId, nextStatus, note)
+                }
                 onDeleteBill={(bill) => void deleteBill(bill)}
                 onUpdateNote={(note) => void updateNote(note)}
                 onDeleteNote={(note) => void deleteNote(note)}
@@ -2036,6 +2552,18 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         onClose={() => setTemplatesOpen(false)}
         onApplyTemplate={(template) => void instantiateTemplate(template)}
         onDeleteTemplate={handleDeleteTemplate}
+      />
+
+      <QuickBillModal
+        open={quickBillOpen}
+        defaultScope={ledgerScope}
+        defaultProjectId={ledgerProjectId}
+        currentMemberId={currentMember.id}
+        role={activeRole}
+        projects={meta.projects}
+        members={meta.members}
+        onClose={() => setQuickBillOpen(false)}
+        onSubmit={(payload) => void handleQuickBillCreate(payload)}
       />
     </div>
   );

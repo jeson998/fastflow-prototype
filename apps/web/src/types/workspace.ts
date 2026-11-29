@@ -1,14 +1,28 @@
-import type { BillId, NoteId, TaskColumn, TaskComment, TaskId, TaskPriority, TaskRecurrence } from "@fastflow/domain";
+import {
+  CANONICAL_REIMBURSEMENT_LABELS,
+  type BillFlowType,
+  type BillId,
+  type CanonicalReimbursementStatus,
+  type FinanceBudgetConfig,
+  type NoteId,
+  type TaskColumn,
+  type TaskComment,
+  type TaskId,
+  type TaskPriority,
+  type TaskRecurrence,
+  type WorkspaceFinanceRole,
+} from "@fastflow/domain";
 
 export type WorkspaceView = "tasks" | "board" | "schedule" | "ledger" | "notes";
 export type HostMode = "desktop-panel" | "web";
 export type TaskFilterTab = "today" | "week" | "inbox" | "all";
 export type TaskSortMode = "smart" | "dueDate" | "priority" | "estimate";
 export type LedgerScope = "personal" | "team" | "project";
-export type LedgerTypeFilter = "all" | "out" | "in" | "reimburse";
+export type LedgerPeriodMode = "month" | "quarter";
+export type LedgerTypeFilter = "all" | "out" | "in" | "transfer" | "reimburse" | "reconciled";
 export type NoteFilterTab = "all" | "pinned" | "inbox" | "converted";
 
-export type ReimbursementStatus = "none" | "pending" | "approving" | "payout" | "reimbursed" | "reconciled";
+export type ReimbursementStatus = CanonicalReimbursementStatus;
 
 export interface TeamMember {
   id: string;
@@ -46,9 +60,17 @@ export interface TaskExtra {
 
 export interface BillExtra {
   scope: LedgerScope;
+  flowType?: BillFlowType;
+  account?: string;
+  targetAccount?: string;
   reimbursementStatus: ReimbursementStatus;
+  invoiceNo?: string;
   receiptNote: string;
   payerId: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  paidAt?: string;
+  reconciledAt?: string;
 }
 
 export interface TaskTemplateItem {
@@ -92,6 +114,8 @@ export interface WorkspaceMetaStore {
   billExtras: Record<BillId, BillExtra>;
   wipLimits?: WipLimits;
   templates?: TaskTemplate[];
+  budgetConfig?: FinanceBudgetConfig;
+  demoRole?: WorkspaceFinanceRole;
 }
 
 export type InspectorSelection =
@@ -104,18 +128,12 @@ export const BOARD_COLUMNS: readonly { id: Exclude<TaskColumn, null>; label: str
   { id: "done", label: "已完成" },
 ] as const;
 
-export const REIMBURSEMENT_LABELS: Record<ReimbursementStatus, string> = {
-  none: "无需报销",
-  pending: "待提交",
-  approving: "审批中",
-  payout: "待打款",
-  reimbursed: "已报销",
-  reconciled: "已对账",
-};
+export const REIMBURSEMENT_LABELS: Record<ReimbursementStatus, string> = CANONICAL_REIMBURSEMENT_LABELS;
 
 export const REIMBURSEMENT_NEXT: Partial<Record<ReimbursementStatus, { next: ReimbursementStatus; action: string }>> = {
-  pending: { next: "approving", action: "提交审批" },
-  approving: { next: "payout", action: "审批通过" },
-  payout: { next: "reimbursed", action: "确认打款" },
+  draft: { next: "pending_approval", action: "提交审批" },
+  pending_approval: { next: "pending_payout", action: "审批通过" },
+  pending_payout: { next: "reimbursed", action: "确认打款" },
+  rejected: { next: "pending_approval", action: "重新提交" },
   reimbursed: { next: "reconciled", action: "标记已对账" },
 };

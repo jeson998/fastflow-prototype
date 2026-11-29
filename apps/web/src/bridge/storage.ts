@@ -1,6 +1,15 @@
-import type { Bill, Note, Project, Task } from "@fastflow/domain";
+import {
+  DEFAULT_FINANCE_BUDGETS,
+  normalizeReimbursementStatus,
+  type Bill,
+  type FinanceBudgetConfig,
+  type Note,
+  type Project,
+  type Task,
+} from "@fastflow/domain";
 import {
   IndexedDbBillRepository,
+  IndexedDbFinanceBudgetStore,
   IndexedDbKeyValueStore,
   IndexedDbNoteRepository,
   IndexedDbOutboxRepository,
@@ -9,6 +18,7 @@ import {
   IndexedDbSyncCursorStore,
   IndexedDbTaskRepository,
   SqliteBillRepository,
+  SqliteFinanceBudgetStore,
   SqliteKeyValueStore,
   SqliteMemberRepository,
   SqliteNoteRepository,
@@ -28,6 +38,7 @@ import type { AuthSession, OutboxRepository, RemoteChangeApplier, SyncCursorStor
 import { DEFAULT_MEMBERS, DEFAULT_PROJECTS } from "../data/seed";
 import {
   DEFAULT_WIP_LIMITS,
+  type BillExtra,
   type TeamMember,
   type WorkspaceMetaStore,
   type WorkspaceProject,
@@ -75,6 +86,11 @@ export interface WorkspaceSessionStore {
   clear(): Promise<void>;
 }
 
+export interface WorkspaceBudgetStore {
+  get(): Promise<FinanceBudgetConfig | null>;
+  set(config: FinanceBudgetConfig): Promise<void>;
+}
+
 export interface WorkspaceStorageRuntime {
   readonly backend: "sqlite" | "indexeddb";
   initialize(): Promise<void>;
@@ -84,12 +100,50 @@ export interface WorkspaceStorageRuntime {
   outbox: OutboxRepository;
   sessions: WorkspaceSessionStore;
   cursors: SyncCursorStore;
+  budgets: WorkspaceBudgetStore;
   applier: RemoteChangeApplier;
   transferStores: WorkspaceTransferStores;
   loadMeta(): Promise<WorkspaceMetaStore>;
   saveMeta(meta: WorkspaceMetaStore): Promise<void>;
   loadApiUrl(): Promise<string>;
   saveApiUrl(url: string): Promise<void>;
+}
+
+function buildBudgetConfigFromProjects(
+  projects: WorkspaceProject[],
+  incoming?: FinanceBudgetConfig | null,
+): FinanceBudgetConfig {
+  const projectBudgets: Record<string, number> = {};
+  for (const project of projects) {
+    const configured = incoming?.projectBudgets?.[project.id];
+    projectBudgets[project.id] =
+      typeof configured === "number" && Number.isFinite(configured) && configured >= 0
+        ? configured
+        : project.monthlyBudget;
+  }
+  if (incoming?.projectBudgets) {
+    for (const [id, value] of Object.entries(incoming.projectBudgets)) {
+      if (typeof value === "number" && Number.isFinite(value) && value >= 0 && !(id in projectBudgets)) {
+        projectBudgets[id] = value;
+      }
+    }
+  }
+  return {
+    monthlyTeamBudget:
+      typeof incoming?.monthlyTeamBudget === "number" &&
+      Number.isFinite(incoming.monthlyTeamBudget) &&
+      incoming.monthlyTeamBudget >= 0
+        ? incoming.monthlyTeamBudget
+        : DEFAULT_FINANCE_BUDGETS.monthlyTeamBudget,
+    personalMonthlyBudget:
+      typeof incoming?.personalMonthlyBudget === "number" &&
+      Number.isFinite(incoming.personalMonthlyBudget) &&
+      incoming.personalMonthlyBudget >= 0
+        ? incoming.personalMonthlyBudget
+        : (DEFAULT_FINANCE_BUDGETS.personalMonthlyBudget ?? 3500),
+    projectBudgets,
+    ...(incoming?.updatedAt ? { updatedAt: incoming.updatedAt } : {}),
+  };
 }
 
 function defaultMetaStore(): WorkspaceMetaStore {
@@ -102,20 +156,52 @@ function defaultMetaStore(): WorkspaceMetaStore {
     billExtras: {},
     wipLimits: { ...DEFAULT_WIP_LIMITS },
     templates: [],
+    budgetConfig: buildBudgetConfigFromProjects(DEFAULT_PROJECTS, DEFAULT_FINANCE_BUDGETS),
+    demoRole: "owner",
   };
 }
 
-function normalizeMetaStore(parsed: Partial<WorkspaceMetaStore> | null | undefined): WorkspaceMetaStore {
+function normalizeBillExtras(raw?: Record<string, BillExtra>): Record<string, BillExtra> {
+  if (!raw) return {};
+  const result: Record<string, BillExtra> = {};
+  for (const [id, extra] of Object.entries(raw)) {
+    result[id] = {
+      ...extra,
+      reimbursementStatus: normalizeReimbursementStatus(extra.reimbursementStatus),
+    };
+  }
+  return result;
+}
+
+function normalizeMetaStore(
+  parsed: Partial<WorkspaceMetaStore> | null | undefined,
+  externalBudgets?: FinanceBudgetConfig | null,
+): WorkspaceMetaStore {
   if (parsed && parsed.version === 1) {
+    const projects = parsed.projects?.length ? parsed.projects : DEFAULT_PROJECTS;
+    const budgetConfig = buildBudgetConfigFromProjects(projects, externalBudgets ?? parsed.budgetConfig);
+    const syncedProjects = projects.map((project) => ({
+      ...project,
+      monthlyBudget: budgetConfig.projectBudgets[project.id] ?? project.monthlyBudget,
+    }));
+    const demoRole =
+      parsed.demoRole === "owner" ||
+      parsed.demoRole === "admin" ||
+      parsed.demoRole === "member" ||
+      parsed.demoRole === "viewer"
+        ? parsed.demoRole
+        : "owner";
     return {
       version: 1,
       seeded: Boolean(parsed.seeded),
       members: parsed.members?.length ? parsed.members : DEFAULT_MEMBERS,
-      projects: parsed.projects?.length ? parsed.projects : DEFAULT_PROJECTS,
+      projects: syncedProjects,
       taskExtras: parsed.taskExtras ?? {},
-      billExtras: parsed.billExtras ?? {},
+      billExtras: normalizeBillExtras(parsed.billExtras),
       wipLimits: parsed.wipLimits ? { ...parsed.wipLimits } : { ...DEFAULT_WIP_LIMITS },
       templates: Array.isArray(parsed.templates) ? parsed.templates : [],
+      budgetConfig,
+      demoRole,
     };
   }
   return defaultMetaStore();
@@ -196,6 +282,7 @@ export function createWorkspaceStorage(driverOverride?: SqliteDriver): Workspace
     const kv = new SqliteKeyValueStore(driver);
     const sessions = new SqliteSessionStore(kv);
     const cursors = new SqliteSyncCursorStore(kv);
+    const budgets = new SqliteFinanceBudgetStore(kv);
     const applier = new SqliteRemoteChangeApplier(driver, { tasks, notes, bills, projects, metadata: kv });
 
     let initialized = false;
@@ -245,22 +332,26 @@ export function createWorkspaceStorage(driverOverride?: SqliteDriver): Workspace
       outbox,
       sessions,
       cursors,
+      budgets,
       applier,
-      transferStores: { initialize, tasks, notes, bills },
+      transferStores: { initialize, tasks, notes, bills, budgets },
       async loadMeta() {
         await initialize();
-        const stored = await kv.get<WorkspaceMetaStore>(SQLITE_META_KEY);
-        if (stored) return normalizeMetaStore(stored);
+        const [stored, storedBudgets] = await Promise.all([kv.get<WorkspaceMetaStore>(SQLITE_META_KEY), budgets.get()]);
+        if (stored) return normalizeMetaStore(stored, storedBudgets);
+        if (storedBudgets) return normalizeMetaStore(defaultMetaStore(), storedBudgets);
         return defaultMetaStore();
       },
       async saveMeta(meta) {
         await initialize();
+        const budgetConfig = buildBudgetConfigFromProjects(meta.projects, meta.budgetConfig);
         await Promise.all([
-          kv.set(SQLITE_META_KEY, meta),
+          kv.set(SQLITE_META_KEY, { ...meta, budgetConfig }),
+          budgets.set(budgetConfig),
           projects.replaceAll(meta.projects.map(workspaceProjectToDomain)),
           members.replaceAll(meta.members),
         ]);
-        writeLocalMetaStore(meta);
+        writeLocalMetaStore({ ...meta, budgetConfig });
       },
       async loadApiUrl() {
         await initialize();
@@ -283,6 +374,7 @@ export function createWorkspaceStorage(driverOverride?: SqliteDriver): Workspace
   const kv = new IndexedDbKeyValueStore();
   const sessions = new IndexedDbSessionStore(kv);
   const cursors = new IndexedDbSyncCursorStore(kv);
+  const budgets = new IndexedDbFinanceBudgetStore(kv);
   const applier = new IndexedDbRemoteChangeApplier(tasks, notes, bills, kv);
 
   return {
@@ -294,18 +386,20 @@ export function createWorkspaceStorage(driverOverride?: SqliteDriver): Workspace
     outbox,
     sessions,
     cursors,
+    budgets,
     applier,
-    transferStores: { initialize: initializeIndexedDbStorage, tasks, notes, bills },
+    transferStores: { initialize: initializeIndexedDbStorage, tasks, notes, bills, budgets },
     async loadMeta() {
       await initializeIndexedDbStorage();
-      const stored = await kv.get<WorkspaceMetaStore>(SQLITE_META_KEY);
-      if (stored) return normalizeMetaStore(stored);
-      return readLocalMetaStore();
+      const [stored, storedBudgets] = await Promise.all([kv.get<WorkspaceMetaStore>(SQLITE_META_KEY), budgets.get()]);
+      if (stored) return normalizeMetaStore(stored, storedBudgets);
+      return normalizeMetaStore(readLocalMetaStore(), storedBudgets);
     },
     async saveMeta(meta) {
       await initializeIndexedDbStorage();
-      await kv.set(SQLITE_META_KEY, meta);
-      writeLocalMetaStore(meta);
+      const budgetConfig = buildBudgetConfigFromProjects(meta.projects, meta.budgetConfig);
+      await Promise.all([kv.set(SQLITE_META_KEY, { ...meta, budgetConfig }), budgets.set(budgetConfig)]);
+      writeLocalMetaStore({ ...meta, budgetConfig });
     },
     async loadApiUrl() {
       await initializeIndexedDbStorage();

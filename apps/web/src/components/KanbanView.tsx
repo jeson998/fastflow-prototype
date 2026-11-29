@@ -1,4 +1,4 @@
-import type { Bill, Task, TaskColumn, TaskPriority } from "@fastflow/domain";
+import { isTransferBill, type Bill, type Task, type TaskColumn, type TaskPriority } from "@fastflow/domain";
 import {
   ChevronDown,
   ChevronLeft,
@@ -123,7 +123,7 @@ export function KanbanView({
   const projectLedgerSummary = useMemo(() => {
     const map = new Map<string, { income: number; expense: number }>();
     for (const bill of bills) {
-      if (!bill.projectId || !bill.date.startsWith(DEMO_MONTH)) continue;
+      if (!bill.projectId || !bill.date.startsWith(DEMO_MONTH) || isTransferBill(bill)) continue;
       const entry = map.get(bill.projectId) ?? { income: 0, expense: 0 };
       if (bill.direction === "in") entry.income += bill.amount;
       else entry.expense += bill.amount;

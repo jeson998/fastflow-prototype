@@ -1,13 +1,25 @@
 import {
+  BILL_CATEGORIES,
+  BILL_FLOW_LABELS,
+  PAYMENT_ACCOUNTS,
+  canApproveReimbursement,
+  canEditBill,
+  getAvailableReimbursementActions,
   getDependentTasks,
+  normalizeReimbursementStatus,
+  resolveBillDate,
+  resolveBillFlowType,
+  resolveBillScope,
   wouldCreateDependencyCycle,
   type Bill,
+  type BillFlowType,
   type Note,
   type Task,
   type TaskColumn,
   type TaskComment,
   type TaskPriority,
   type TaskRecurrenceFrequency,
+  type WorkspaceFinanceRole,
 } from "@fastflow/domain";
 import {
   ArrowRight,
@@ -29,7 +41,6 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import {
   REIMBURSEMENT_LABELS,
-  REIMBURSEMENT_NEXT,
   type BillExtra,
   type InspectorSelection,
   type LedgerScope,
@@ -38,7 +49,7 @@ import {
   type TeamMember,
   type WorkspaceProject,
 } from "../types/workspace";
-import { formatCommentTime, formatSignedMoney } from "../utils/format";
+import { DEMO_TODAY, formatCommentTime, formatSignedMoney } from "../utils/format";
 import { DatePickerPopover } from "./DatePickerPopover";
 
 interface ContextInspectorProps {
@@ -51,11 +62,13 @@ interface ContextInspectorProps {
   projects: WorkspaceProject[];
   members: TeamMember[];
   currentMember: TeamMember;
+  activeRole: WorkspaceFinanceRole;
   onClose: () => void;
   onUpdateTask: (task: Task, extraPatch?: Partial<TaskExtra>) => void;
   onDeleteTask: (task: Task) => void;
   onSaveAsTemplate: (task: Task) => void;
   onUpdateBill: (bill: Bill, extraPatch?: Partial<BillExtra>) => void;
+  onAdvanceReimbursement: (billId: string, nextStatus: ReimbursementStatus, note?: string) => void;
   onDeleteBill: (bill: Bill) => void;
   onUpdateNote: (note: Note) => void;
   onDeleteNote: (note: Note) => void;
@@ -94,7 +107,22 @@ const SCOPE_OPTIONS: { id: LedgerScope; label: string }[] = [
   { id: "project", label: "项目账" },
 ];
 
-const STATUS_ORDER: ReimbursementStatus[] = ["none", "pending", "approving", "payout", "reimbursed", "reconciled"];
+const FLOW_OPTIONS: { id: BillFlowType; label: string }[] = [
+  { id: "expense", label: BILL_FLOW_LABELS.expense },
+  { id: "income", label: BILL_FLOW_LABELS.income },
+  { id: "reimbursement", label: BILL_FLOW_LABELS.reimbursement },
+  { id: "transfer", label: BILL_FLOW_LABELS.transfer },
+];
+
+const STATUS_ORDER: ReimbursementStatus[] = [
+  "none",
+  "draft",
+  "pending_approval",
+  "pending_payout",
+  "reimbursed",
+  "rejected",
+  "reconciled",
+];
 
 export function ContextInspector({
   selection,
@@ -106,11 +134,13 @@ export function ContextInspector({
   projects,
   members,
   currentMember,
+  activeRole,
   onClose,
   onUpdateTask,
   onDeleteTask,
   onSaveAsTemplate,
   onUpdateBill,
+  onAdvanceReimbursement,
   onDeleteBill,
   onUpdateNote,
   onDeleteNote,
@@ -680,28 +710,68 @@ export function ContextInspector({
   if (selection.type === "bill") {
     const bill = bills.find((item) => item.id === selection.id);
     if (!bill) return null;
-    const extra: BillExtra = billExtras[bill.id] ?? {
-      scope: bill.projectId ? "project" : "team",
-      reimbursementStatus: "none",
-      receiptNote: "",
-      payerId: bill.ownerId,
+    const rawExtra = billExtras[bill.id];
+    const canonicalStatus = normalizeReimbursementStatus(rawExtra?.reimbursementStatus ?? bill.reimbursementStatus);
+    const flowType = rawExtra?.flowType ?? resolveBillFlowType({ ...bill, reimbursementStatus: canonicalStatus });
+    const extra: BillExtra = {
+      scope: rawExtra?.scope ?? resolveBillScope(bill),
+      flowType,
+      account: rawExtra?.account ?? bill.account ?? "对公账户",
+      targetAccount: rawExtra?.targetAccount ?? bill.targetAccount ?? "支付宝",
+      reimbursementStatus: canonicalStatus,
+      invoiceNo: rawExtra?.invoiceNo ?? bill.invoiceNo ?? "",
+      receiptNote: rawExtra?.receiptNote ?? bill.receiptNote ?? "",
+      payerId: rawExtra?.payerId ?? bill.payerId ?? bill.ownerId,
+      approvedBy: rawExtra?.approvedBy ?? bill.approvedBy,
+      approvedAt: rawExtra?.approvedAt ?? bill.approvedAt,
+      paidAt: rawExtra?.paidAt ?? bill.paidAt,
+      reconciledAt: rawExtra?.reconciledAt ?? bill.reconciledAt,
     };
+    const mergedBill: Bill = { ...bill, ...extra, reimbursementStatus: canonicalStatus };
+    const editable = canEditBill(activeRole, mergedBill, currentMember.id);
+    const canApprove = canApproveReimbursement(activeRole);
     const sourceNote = bill.sourceNoteId ? notes.find((n) => n.id === bill.sourceNoteId) : null;
-    const nextTransition = REIMBURSEMENT_NEXT[extra.reimbursementStatus];
+    const actions = getAvailableReimbursementActions(canonicalStatus, activeRole);
+    const billDate = resolveBillDate(bill);
+
+    function handleFlowTypeChange(nextFlow: BillFlowType) {
+      if (!bill || !editable) return;
+      const nextDirection = nextFlow === "income" ? "in" : "out";
+      const nextStatus: ReimbursementStatus =
+        nextFlow === "reimbursement" && extra.reimbursementStatus === "none"
+          ? "pending_approval"
+          : extra.reimbursementStatus;
+      onUpdateBill(
+        {
+          ...bill,
+          direction: nextDirection,
+          flowType: nextFlow,
+          type: nextDirection === "in" ? "income" : "expense",
+          projectId: nextFlow === "transfer" ? null : bill.projectId,
+        },
+        {
+          flowType: nextFlow,
+          reimbursementStatus: nextStatus,
+          ...(nextFlow === "transfer" ? { targetAccount: extra.targetAccount || "支付宝" } : {}),
+        },
+      );
+    }
 
     return (
       <aside className="ff-inspector" aria-label="账单与报销核验抽屉">
         <div className="ff-inspector-head">
           <span className="ff-inspector-kind">账单与报销核验</span>
           <div className="ff-inspector-head-actions">
-            <button
-              type="button"
-              className="ff-icon-btn-sm ff-danger-icon"
-              aria-label={`删除 ${bill.title}`}
-              onClick={() => onDeleteBill(bill)}
-            >
-              <Trash2 size={16} strokeWidth={1.5} />
-            </button>
+            {editable ? (
+              <button
+                type="button"
+                className="ff-icon-btn-sm ff-danger-icon"
+                aria-label={`删除 ${bill.title}`}
+                onClick={() => onDeleteBill(bill)}
+              >
+                <Trash2 size={16} strokeWidth={1.5} />
+              </button>
+            ) : null}
             <button type="button" className="ff-icon-btn-sm" aria-label="关闭详情" onClick={onClose}>
               <X size={16} strokeWidth={1.5} />
             </button>
@@ -710,19 +780,87 @@ export function ContextInspector({
 
         <div className="ff-inspector-body">
           <div className="ff-inspector-amount-banner">
-            <span className="ff-inspector-label">{bill.direction === "in" ? "入账金额" : "支出金额"}</span>
-            <strong className={`ff-inspector-figure ff-mono ${bill.direction === "in" ? "ff-ink-positive" : ""}`}>
-              {formatSignedMoney(bill.amount, bill.direction)}
+            <span className="ff-inspector-label">{BILL_FLOW_LABELS[flowType]}金额</span>
+            <strong
+              className={`ff-inspector-figure ff-mono ${
+                flowType === "transfer" ? "ff-muted-text" : flowType === "income" ? "ff-ink-positive" : ""
+              }`}
+            >
+              {formatSignedMoney(bill.amount, bill.direction, flowType)}
             </strong>
           </div>
+
+          {!editable ? (
+            <p className="ff-empty-compact" role="status">
+              当前角色无此单据编辑权限（只读核验模式）
+            </p>
+          ) : null}
 
           <div className="ff-inspector-field">
             <input
               className="ff-inspector-title-input"
               aria-label="编辑账单摘要"
+              disabled={!editable}
               value={bill.title}
               onChange={(event) => onUpdateBill({ ...bill, title: event.target.value })}
             />
+          </div>
+
+          <div className="ff-inspector-section">
+            <div className="ff-inspector-two-col">
+              <div className="ff-inspector-col-field">
+                <span className="ff-inspector-label">金额 (CNY)</span>
+                <input
+                  className="ff-field-input ff-mono"
+                  aria-label="编辑账单金额"
+                  inputMode="decimal"
+                  disabled={!editable}
+                  value={String(bill.amount)}
+                  onChange={(event) => {
+                    const num = Number(event.target.value);
+                    if (Number.isFinite(num) && num > 0) {
+                      onUpdateBill({ ...bill, amount: Math.round(num * 100) / 100 });
+                    }
+                  }}
+                />
+              </div>
+              <div className="ff-inspector-col-field">
+                <span className="ff-inspector-label">记账日期</span>
+                {editable ? (
+                  <DatePickerPopover
+                    value={billDate}
+                    onChange={(next) => {
+                      const nextDate = next ?? DEMO_TODAY;
+                      onUpdateBill({ ...bill, date: nextDate, occurredOn: nextDate });
+                    }}
+                    label="账单记账日期"
+                    placeholder="选择日期"
+                    dialogLabel="选择账单记账日期"
+                    clearLabel="重置为今天"
+                    align="right"
+                  />
+                ) : (
+                  <span className="ff-mono ff-muted-text">{billDate}</span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="ff-inspector-section">
+            <span className="ff-inspector-label">流水类型</span>
+            <div className="ff-chip-wrap">
+              {FLOW_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={!editable}
+                  className={`ff-option-chip ${flowType === opt.id ? "is-active" : ""}`}
+                  onClick={() => handleFlowTypeChange(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {sourceNote ? (
@@ -750,27 +888,106 @@ export function ContextInspector({
               </span>
             </div>
 
-            {nextTransition ? (
-              <button
-                type="button"
-                className="ff-btn-primary ff-full-btn"
-                onClick={() => onUpdateBill(bill, { reimbursementStatus: nextTransition.next })}
-              >
-                <span>{nextTransition.action}</span>
-                <ArrowRight size={15} strokeWidth={1.5} />
-                <span>{REIMBURSEMENT_LABELS[nextTransition.next]}</span>
-              </button>
+            {actions.length > 0 ? (
+              <div className="ff-inspector-action-row">
+                {actions.map((opt) => (
+                  <button
+                    key={opt.action}
+                    type="button"
+                    className={
+                      opt.action === "reject" ? "ff-btn-secondary ff-danger-text-btn" : "ff-btn-primary ff-full-btn"
+                    }
+                    onClick={() => onAdvanceReimbursement(bill.id, opt.nextStatus)}
+                  >
+                    <span>{opt.label}</span>
+                    {opt.action !== "reject" ? (
+                      <>
+                        <ArrowRight size={14} strokeWidth={1.5} />
+                        <span>{REIMBURSEMENT_LABELS[opt.nextStatus]}</span>
+                      </>
+                    ) : null}
+                  </button>
+                ))}
+              </div>
             ) : null}
 
+            {canApprove ? (
+              <div className="ff-chip-wrap">
+                {STATUS_ORDER.map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    className={`ff-option-chip ${extra.reimbursementStatus === status ? "is-active" : ""}`}
+                    onClick={() => onAdvanceReimbursement(bill.id, status)}
+                  >
+                    {REIMBURSEMENT_LABELS[status]}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {extra.approvedBy || extra.paidAt || extra.reconciledAt ? (
+              <div className="ff-audit-trail ff-mono">
+                {extra.approvedBy ? (
+                  <span>
+                    审批人：{extra.approvedBy}
+                    {extra.approvedAt ? ` (${formatCommentTime(extra.approvedAt)})` : ""}
+                  </span>
+                ) : null}
+                {extra.paidAt ? <span>打款时间：{formatCommentTime(extra.paidAt)}</span> : null}
+                {extra.reconciledAt ? <span>对账时间：{formatCommentTime(extra.reconciledAt)}</span> : null}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="ff-inspector-section">
+            <span className="ff-inspector-label">{flowType === "transfer" ? "转出账户" : "支付账户"}</span>
             <div className="ff-chip-wrap">
-              {STATUS_ORDER.map((status) => (
+              {PAYMENT_ACCOUNTS.map((acc) => (
                 <button
-                  key={status}
+                  key={acc}
                   type="button"
-                  className={`ff-option-chip ${extra.reimbursementStatus === status ? "is-active" : ""}`}
-                  onClick={() => onUpdateBill(bill, { reimbursementStatus: status })}
+                  disabled={!editable}
+                  className={`ff-option-chip ${extra.account === acc ? "is-active" : ""}`}
+                  onClick={() => onUpdateBill({ ...bill, account: acc }, { account: acc })}
                 >
-                  {REIMBURSEMENT_LABELS[status]}
+                  {acc}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {flowType === "transfer" ? (
+            <div className="ff-inspector-section">
+              <span className="ff-inspector-label">转入账户</span>
+              <div className="ff-chip-wrap">
+                {PAYMENT_ACCOUNTS.map((acc) => (
+                  <button
+                    key={acc}
+                    type="button"
+                    disabled={!editable}
+                    className={`ff-option-chip ${extra.targetAccount === acc ? "is-active" : ""}`}
+                    onClick={() => onUpdateBill({ ...bill, targetAccount: acc }, { targetAccount: acc })}
+                  >
+                    {acc}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="ff-inspector-section">
+            <span className="ff-inspector-label">分类科目</span>
+            <div className="ff-chip-wrap">
+              {BILL_CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  disabled={!editable}
+                  className={`ff-option-chip ${bill.category === cat ? "is-active" : ""}`}
+                  onClick={() => onUpdateBill({ ...bill, category: cat })}
+                >
+                  {cat}
                 </button>
               ))}
             </div>
@@ -783,8 +1000,9 @@ export function ContextInspector({
                 <button
                   key={option.id}
                   type="button"
+                  disabled={!editable}
                   className={`ff-option-chip ${extra.scope === option.id ? "is-active" : ""}`}
-                  onClick={() => onUpdateBill(bill, { scope: option.id })}
+                  onClick={() => onUpdateBill({ ...bill, scope: option.id }, { scope: option.id })}
                 >
                   {option.label}
                 </button>
@@ -799,8 +1017,11 @@ export function ContextInspector({
                 <button
                   key={member.id}
                   type="button"
+                  disabled={!editable}
                   className={`ff-option-chip ${extra.payerId === member.id ? "is-active" : ""}`}
-                  onClick={() => onUpdateBill({ ...bill, ownerId: member.id }, { payerId: member.id })}
+                  onClick={() =>
+                    onUpdateBill({ ...bill, ownerId: member.id, payerId: member.id }, { payerId: member.id })
+                  }
                 >
                   {member.name}
                 </button>
@@ -808,28 +1029,46 @@ export function ContextInspector({
             </div>
           </div>
 
-          <div className="ff-inspector-section">
-            <span className="ff-inspector-label">归属项目</span>
-            <div className="ff-chip-wrap">
-              <button
-                type="button"
-                className={`ff-option-chip ${bill.projectId === null ? "is-active" : ""}`}
-                onClick={() => onUpdateBill({ ...bill, projectId: null })}
-              >
-                公用项
-              </button>
-              {projects.map((project) => (
+          {flowType !== "transfer" ? (
+            <div className="ff-inspector-section">
+              <span className="ff-inspector-label">归属项目</span>
+              <div className="ff-chip-wrap">
                 <button
-                  key={project.id}
                   type="button"
-                  className={`ff-option-chip ${bill.projectId === project.id ? "is-active" : ""}`}
-                  onClick={() => onUpdateBill({ ...bill, projectId: project.id })}
+                  disabled={!editable}
+                  className={`ff-option-chip ${bill.projectId === null ? "is-active" : ""}`}
+                  onClick={() => onUpdateBill({ ...bill, projectId: null })}
                 >
-                  <span className="ff-project-dot" style={{ backgroundColor: project.dotColor }} />
-                  <span>{project.name}</span>
+                  公用项
                 </button>
-              ))}
+                {projects.map((project) => (
+                  <button
+                    key={project.id}
+                    type="button"
+                    disabled={!editable}
+                    className={`ff-option-chip ${bill.projectId === project.id ? "is-active" : ""}`}
+                    onClick={() => onUpdateBill({ ...bill, projectId: project.id })}
+                  >
+                    <span className="ff-project-dot" style={{ backgroundColor: project.dotColor }} />
+                    <span>{project.name}</span>
+                  </button>
+                ))}
+              </div>
             </div>
+          ) : null}
+
+          <div className="ff-inspector-section">
+            <span className="ff-inspector-label">发票号 / 单据号</span>
+            <input
+              className="ff-field-input ff-mono"
+              aria-label="编辑发票号"
+              disabled={!editable}
+              value={extra.invoiceNo ?? ""}
+              onChange={(event) =>
+                onUpdateBill({ ...bill, invoiceNo: event.target.value }, { invoiceNo: event.target.value })
+              }
+              placeholder="例如 FP-20261128-01"
+            />
           </div>
 
           <div className="ff-inspector-section">
@@ -838,9 +1077,12 @@ export function ContextInspector({
               className="ff-field-textarea"
               rows={3}
               aria-label="凭证备注"
+              disabled={!editable}
               value={extra.receiptNote}
-              onChange={(event) => onUpdateBill(bill, { receiptNote: event.target.value })}
-              placeholder="记录电子发票编号、抬头或对账凭证说明"
+              onChange={(event) =>
+                onUpdateBill({ ...bill, receiptNote: event.target.value }, { receiptNote: event.target.value })
+              }
+              placeholder="记录电子发票编号、抬头或驳回说明"
             />
           </div>
         </div>

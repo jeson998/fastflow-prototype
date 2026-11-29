@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { formatMoney } from "../utils/format";
+import type { LedgerPeriodMode } from "../types/workspace";
+import { formatMoney, formatNetMoney } from "../utils/format";
 
 export interface MonthlyCashflowPoint {
-  monthKey: string;
+  periodKey: string;
+  selectMonthKey: string;
   label: string;
   income: number;
   expense: number;
@@ -10,25 +12,29 @@ export interface MonthlyCashflowPoint {
 
 interface CashflowChartProps {
   series: MonthlyCashflowPoint[];
-  activeMonth: string;
+  activePeriodKey: string;
+  periodMode: LedgerPeriodMode;
   onSelectMonth: (monthKey: string) => void;
 }
 
-export function CashflowChart({ series, activeMonth, onSelectMonth }: CashflowChartProps) {
-  const [hoveredMonth, setHoveredMonth] = useState<string | null>(null);
+export function CashflowChart({ series, activePeriodKey, periodMode, onSelectMonth }: CashflowChartProps) {
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
 
   const maxValue = Math.max(1000, ...series.flatMap((point) => [point.income, point.expense]));
-  const niceMax = Math.ceil(maxValue / 5000) * 5000;
+  const step = maxValue > 50000 ? 20000 : maxValue > 20000 ? 10000 : 5000;
+  const niceMax = Math.ceil(maxValue / step) * step;
   const ticks = [0, 0.5, 1].map((ratio) => Math.round(niceMax * ratio));
 
   const focusPoint =
-    series.find((item) => item.monthKey === hoveredMonth) ??
-    series.find((item) => item.monthKey === activeMonth) ??
+    series.find((item) => item.periodKey === hoveredKey) ??
+    series.find((item) => item.periodKey === activePeriodKey) ??
     series[series.length - 1];
+
+  const focusNet = focusPoint ? focusPoint.income - focusPoint.expense : 0;
 
   const chartWidth = 600;
   const chartHeight = 148;
-  const padLeft = 52;
+  const padLeft = 54;
   const padRight = 16;
   const padTop = 14;
   const padBottom = 26;
@@ -47,10 +53,10 @@ export function CashflowChart({ series, activeMonth, onSelectMonth }: CashflowCh
   }
 
   return (
-    <div className="ff-chart-card" aria-label="月度现金流趋势图">
+    <div className="ff-chart-card" aria-label={periodMode === "quarter" ? "季度现金流趋势图" : "月度现金流趋势图"}>
       <div className="ff-chart-head">
         <div>
-          <h2 className="ff-section-title">月度现金流</h2>
+          <h2 className="ff-section-title">{periodMode === "quarter" ? "季度现金流" : "月度现金流"}</h2>
           <p className="ff-chart-sub">
             {focusPoint ? (
               <>
@@ -59,7 +65,13 @@ export function CashflowChart({ series, activeMonth, onSelectMonth }: CashflowCh
                 <span className="ff-mono ff-ink-positive">入 {formatMoney(focusPoint.income)}</span>
                 <span className="ff-dot-sep">·</span>
                 <span className="ff-mono">出 {formatMoney(focusPoint.expense)}</span>
+                <span className="ff-dot-sep">·</span>
+                <span className={`ff-mono ${focusNet >= 0 ? "ff-ink-positive" : "ff-ink-negative"}`}>
+                  净 {formatNetMoney(focusNet)}
+                </span>
               </>
+            ) : periodMode === "quarter" ? (
+              "近 4 季度收支对比"
             ) : (
               "近 5 个月收支对比"
             )}
@@ -73,11 +85,11 @@ export function CashflowChart({ series, activeMonth, onSelectMonth }: CashflowCh
           </span>
           <span className="ff-legend-item">
             <span className="ff-legend-swatch is-expense" />
-            <span>往月支出</span>
+            <span>{periodMode === "quarter" ? "往季支出" : "往月支出"}</span>
           </span>
           <span className="ff-legend-item">
             <span className="ff-legend-swatch is-active" />
-            <span>当月支出</span>
+            <span>{periodMode === "quarter" ? "当季支出" : "当月支出"}</span>
           </span>
         </div>
       </div>
@@ -86,7 +98,7 @@ export function CashflowChart({ series, activeMonth, onSelectMonth }: CashflowCh
         className="ff-cashflow-svg"
         viewBox={`0 0 ${chartWidth} ${chartHeight}`}
         role="img"
-        aria-label="近五个月收入与支出对比柱图"
+        aria-label={periodMode === "quarter" ? "近四个季度收入与支出对比柱图" : "近五个月收入与支出对比柱图"}
       >
         {ticks.map((tick) => {
           const y = yFor(tick);
@@ -118,7 +130,8 @@ export function CashflowChart({ series, activeMonth, onSelectMonth }: CashflowCh
           const centerX = padLeft + slotWidth * index + slotWidth / 2;
           const barWidth = Math.min(22, Math.max(12, slotWidth * 0.22));
           const gap = 4;
-          const isCurrent = point.monthKey === activeMonth;
+          const isCurrent = point.periodKey === activePeriodKey;
+          const isHovered = point.periodKey === hoveredKey;
           const incomeH = Math.max(point.income > 0 ? 3 : 0, (point.income / niceMax) * plotHeight);
           const expenseH = Math.max(point.expense > 0 ? 3 : 0, (point.expense / niceMax) * plotHeight);
           const incomeY = padTop + plotHeight - incomeH;
@@ -126,11 +139,12 @@ export function CashflowChart({ series, activeMonth, onSelectMonth }: CashflowCh
 
           return (
             <g
-              key={point.monthKey}
+              key={point.periodKey}
               className="ff-chart-bar-group"
-              onMouseEnter={() => setHoveredMonth(point.monthKey)}
-              onMouseLeave={() => setHoveredMonth(null)}
-              onClick={() => onSelectMonth(point.monthKey)}
+              data-period-key={point.periodKey}
+              onMouseEnter={() => setHoveredKey(point.periodKey)}
+              onMouseLeave={() => setHoveredKey(null)}
+              onClick={() => onSelectMonth(point.selectMonthKey)}
               style={{ cursor: "pointer" }}
             >
               <rect
@@ -139,8 +153,8 @@ export function CashflowChart({ series, activeMonth, onSelectMonth }: CashflowCh
                 width={slotWidth - 8}
                 height={plotHeight + padBottom}
                 rx="6"
-                fill={isCurrent ? "var(--ff-accent-soft)" : "transparent"}
-                opacity={isCurrent ? 0.55 : 0}
+                fill={isCurrent ? "var(--ff-accent-soft)" : isHovered ? "var(--ff-bg-raised)" : "transparent"}
+                opacity={isCurrent ? 0.55 : isHovered ? 0.5 : 0}
               />
               <rect
                 x={centerX - barWidth - gap / 2}
@@ -149,7 +163,7 @@ export function CashflowChart({ series, activeMonth, onSelectMonth }: CashflowCh
                 height={incomeH}
                 rx="3"
                 fill="var(--ff-positive)"
-                opacity={isCurrent ? 0.92 : 0.56}
+                opacity={isCurrent || isHovered ? 0.92 : 0.56}
               />
               <rect
                 x={centerX + gap / 2}
@@ -158,7 +172,7 @@ export function CashflowChart({ series, activeMonth, onSelectMonth }: CashflowCh
                 height={expenseH}
                 rx="3"
                 fill={isCurrent ? "var(--ff-accent)" : "var(--ff-ink-secondary)"}
-                opacity={isCurrent ? 0.96 : 0.4}
+                opacity={isCurrent ? 0.96 : isHovered ? 0.65 : 0.4}
               />
               <text
                 x={centerX}

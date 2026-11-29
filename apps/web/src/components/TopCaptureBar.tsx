@@ -1,3 +1,4 @@
+import { BILL_FLOW_LABELS } from "@fastflow/domain";
 import type { CaptureResult } from "@fastflow/ai";
 import type { ThemeMode } from "@fastflow/ui";
 import {
@@ -254,8 +255,21 @@ export function TopCaptureBar({
 
             {parsed?.amount !== null && parsed?.amount !== undefined && effectiveKind === "bill" ? (
               <span className="ff-runway-meta ff-mono">
-                {formatSignedMoney(parsed.amount, parsed.direction ?? "out")}
+                {formatSignedMoney(parsed.amount, parsed.direction ?? "out", parsed.flowType)}
               </span>
+            ) : null}
+            {parsed?.flowType && parsed.flowType !== "expense" && effectiveKind === "bill" ? (
+              <span className={`ff-runway-meta ${parsed.flowType === "reimbursement" ? "is-warning" : ""}`}>
+                {BILL_FLOW_LABELS[parsed.flowType]}
+              </span>
+            ) : null}
+            {parsed?.account && effectiveKind === "bill" ? (
+              <span className="ff-runway-meta">
+                {parsed.targetAccount ? `${parsed.account} → ${parsed.targetAccount}` : parsed.account}
+              </span>
+            ) : null}
+            {parsed?.invoiceNo && effectiveKind === "bill" ? (
+              <span className="ff-runway-meta ff-mono">#{parsed.invoiceNo}</span>
             ) : null}
             {parsed?.reimbursable && effectiveKind === "bill" ? (
               <span className="ff-runway-meta is-warning">待报销</span>
