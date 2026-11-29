@@ -512,3 +512,183 @@ test("Phase 2 orchestration: schedule timeline, workload, batch ops + Ctrl+Z und
   expect(audit.dateInputCount).toBe(0);
   expect(errors).toEqual([]);
 });
+
+test("Phase 3 small-team finance: 3-scope P&L, quick bill & NL capture, Inspector edit, member payout settlement + Ctrl+Z, RBAC, budgets, and CSV export", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(msg.text());
+  });
+  page.on("pageerror", (err) => errors.push(err.message));
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+
+  // 1. Navigate to Ledger and check 36px single-line subbar + quarter switch + flow filters
+  await page.locator(".ff-topbar-nav").getByRole("button", { name: "账本", exact: true }).click();
+  const subbarH = await page
+    .locator(".ff-ledger-subbar")
+    .evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  expect(subbarH).toBe(36);
+
+  // Quarter mode switches chart & period label cleanly
+  await page.getByRole("tab", { name: "按季" }).click();
+  await expect(page.locator(".ff-month-label")).toContainText("2026年 Q4");
+  await page.getByRole("tab", { name: "按月" }).click();
+  await expect(page.locator(".ff-month-label")).toContainText("2026年11月");
+
+  // Internal transfer filter shows transfer entry while KPI excludes transfer from net balance
+  await page.getByRole("button", { name: "转账", exact: true }).click();
+  await expect(page.getByText("对公账户向团队支付宝备用金划转")).toBeVisible();
+  await page.getByRole("button", { name: "全部", exact: true }).click();
+
+  // 2. Project P&L table: click row filters to 项目账, click jump icon jumps to Kanban project lane
+  const pnlCard = page.getByLabel("项目盈亏与预算核算");
+  await expect(pnlCard).toBeVisible();
+  await expect(pnlCard.locator('[data-pnl-project="p-core"]')).toBeVisible();
+  await pnlCard.locator('[data-pnl-project="p-brand"]').click();
+  await expect(page.getByText("项目账 · 品牌官网")).toBeVisible();
+  await pnlCard.getByLabel("跳转到 快流核心 看板").click();
+  await expect(page.locator('[data-lane="proj:p-core"]')).toBeVisible();
+
+  // Return to Ledger -> 团队公账
+  await page.locator(".ff-topbar-nav").getByRole("button", { name: "账本", exact: true }).click();
+  await page.getByRole("tab", { name: "团队公账" }).click();
+
+  // 3. Natural language reimbursement capture with invoice number & account
+  const captureInput = page.getByLabel("全局自然语言捕获");
+  await captureInput.fill("垫付 客户现场差旅酒店 420 #快流核心 @陈明 发票#FP20261128");
+  await expect(page.getByRole("region", { name: "捕获解析预览" })).toContainText("−¥420.00");
+  await expect(page.getByRole("region", { name: "捕获解析预览" })).toContainText("报销");
+  await expect(page.getByRole("region", { name: "捕获解析预览" })).toContainText("#FP20261128");
+  await captureInput.press("Enter");
+  await expect(page.getByText("客户现场差旅酒店").first()).toBeVisible();
+
+  // 4. Quick Bill Modal ("记一笔") submit + Ctrl+Z undo
+  await page.getByLabel("记一笔").click();
+  const qbDialog = page.getByRole("dialog", { name: "记一笔财务流水" });
+  await expect(qbDialog).toBeVisible();
+  await expect(qbDialog.locator('input[type="date"]')).toHaveCount(0);
+  await qbDialog.getByLabel("流水金额").fill("260");
+  await qbDialog.getByLabel("流水摘要").fill("办公打印机碳粉采购");
+  await qbDialog.getByLabel("发票号").fill("FP-OFFICE-09");
+  await qbDialog.getByRole("button", { name: "确认记账" }).click();
+  await expect(page.getByText("办公打印机碳粉采购", { exact: true })).toBeVisible();
+  await page.keyboard.press("Control+z");
+  await expect(page.getByText("办公打印机碳粉采购", { exact: true })).toHaveCount(0);
+
+  // 5. ContextInspector bill editing: invoice number, payment account, in-app DatePickerPopover
+  await page.locator('[data-bill-row="bill-11-1"]').click();
+  const billInspector = page.getByLabel("账单与报销核验抽屉");
+  await expect(billInspector).toBeVisible();
+  await expect(billInspector.locator('input[type="date"]')).toHaveCount(0);
+  await billInspector.getByLabel("编辑发票号").fill("ECS-20261128-UPDATED");
+  await billInspector.getByRole("button", { name: "对公账户", exact: true }).click();
+  await billInspector.getByLabel("账单记账日期", { exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "选择账单记账日期" })).toBeVisible();
+  await page.getByRole("button", { name: "今天", exact: true }).click();
+  await expect(page.locator('[data-bill-row="bill-11-1"]')).toContainText("ECS-20261128-UPDATED");
+  await billInspector.getByLabel("关闭详情").click();
+
+  // 6. Reimbursement workflow: approve -> switch to 按成员汇总 -> settle member payouts -> Ctrl+Z undo
+  const queueItem = page.locator('[data-queue-bill="bill-11-1"]');
+  await queueItem.getByRole("button", { name: "审批通过" }).click();
+  await expect(queueItem).toContainText("待打款");
+
+  // Switch to 按成员汇总 and settle 林致远's pending payouts (bill-11-3 + bill-11-12) atomically
+  await page.getByRole("tab", { name: "按成员汇总" }).click();
+  const meSummary = page.locator('[data-member-reimburse="me"]');
+  await expect(meSummary).toBeVisible();
+  await meSummary.getByRole("button", { name: "结清待打款" }).click();
+  await expect(page.locator(".ff-undo-toast")).toContainText("已结清 林致远");
+  await expect(page.locator('[data-member-reimburse="me"]')).toHaveCount(0);
+
+  // Undo member payout settlement via Ctrl+Z
+  await page.keyboard.press("Control+z");
+  await expect(page.locator('[data-member-reimburse="me"]')).toBeVisible();
+  await page.getByRole("tab", { name: "按单据" }).click();
+
+  // 7. Batch select bills -> 标记已对账 -> Ctrl+Z undo
+  await page.getByLabel("选择流水 阿里云华东区生产服务器月度续费").click();
+  const ledgerBatchBar = page.getByRole("region", { name: "账单批量操作栏" });
+  await expect(ledgerBatchBar).toBeVisible();
+  await ledgerBatchBar.getByRole("button", { name: "标记已对账" }).click();
+  await expect(page.locator('[data-bill-row="bill-11-1"]')).toContainText("已对账");
+  await page.keyboard.press("Control+z");
+  await expect(page.locator('[data-bill-row="bill-11-1"]')).toContainText("待打款");
+
+  // 8. Budget settings persistence & warning recalculation
+  await page.getByLabel("设置预算").click();
+  const budgetEditor = page.getByRole("region", { name: "预算配置编辑" });
+  await expect(budgetEditor).toBeVisible();
+  await budgetEditor.getByLabel("团队月度预算").fill("5000");
+  await budgetEditor.getByRole("button", { name: "保存预算" }).click();
+  await expect(page.getByText("上限 ¥5,000.00")).toBeVisible();
+
+  // 9. CSV export with UTF-8 BOM & content verification
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByLabel("导出 CSV 对账单").click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toMatch(/^fastflow-ledger-team-2026-11\.csv$/);
+  const downloadPath = await download.path();
+  expect(downloadPath).toBeTruthy();
+  const fs = await import("node:fs/promises");
+  const csvBuffer = await fs.readFile(downloadPath!);
+  expect(csvBuffer[0]).toBe(0xef);
+  expect(csvBuffer[1]).toBe(0xbb);
+  expect(csvBuffer[2]).toBe(0xbf);
+  const csvText = csvBuffer.toString("utf8");
+  expect(csvText).toContain("记账日期,流向,摘要,分类,金额");
+  expect(csvText).toContain("ECS-20261128-UPDATED");
+
+  // 10. RBAC role isolation: Member hides team ledger, budget settings, and approval actions; Viewer disables writes
+  await page.getByLabel("切换财务权限角色").click();
+  await page.getByRole("menuitemradio", { name: /Member/ }).click();
+  await expect(page.getByText(/成员视角（Member）/)).toBeVisible();
+  await expect(page.getByLabel("项目盈亏与预算核算")).toHaveCount(0);
+  await expect(page.getByLabel("设置预算")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "审批通过" })).toHaveCount(0);
+  await expect(page.getByText("午饭与手冲美式", { exact: true })).toBeVisible();
+
+  await page.getByLabel("切换财务权限角色").click();
+  await page.getByRole("menuitemradio", { name: /Viewer/ }).click();
+  await expect(page.getByText(/只读视角（Viewer）/)).toBeVisible();
+  await expect(page.getByLabel("记一笔")).toHaveCount(0);
+
+  await page.getByLabel("切换财务权限角色").click();
+  await page.getByRole("menuitemradio", { name: /Owner/ }).click();
+
+  // 11. Unslop DOM audit on Ledger view
+  const audit = await page.evaluate(() => {
+    const violations: string[] = [];
+    for (const el of document.querySelectorAll<HTMLElement>("body *")) {
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      const weight = Number(style.fontWeight);
+      if (Number.isFinite(weight) && weight >= 700) violations.push(`heavy-weight:${weight}:${el.className}`);
+      if (style.backdropFilter && style.backdropFilter !== "none")
+        violations.push(`backdrop-blur:${style.backdropFilter}:${el.className}`);
+      if (style.backgroundImage && /gradient/i.test(style.backgroundImage))
+        violations.push(`gradient:${style.backgroundImage}:${el.className}`);
+      const hasDirectText = [...el.childNodes].some(
+        (node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim(),
+      );
+      if (hasDirectText && el.tagName !== "KBD" && parseFloat(style.fontSize) < 12) {
+        violations.push(`tiny-font:${style.fontSize}:${el.tagName}:${el.textContent?.trim().slice(0, 16)}`);
+      }
+    }
+    return {
+      violations,
+      selectCount: document.querySelectorAll("select").length,
+      dateInputCount: document.querySelectorAll('input[type="date"]').length,
+    };
+  });
+
+  expect(audit.violations).toEqual([]);
+  expect(audit.selectCount).toBe(0);
+  expect(audit.dateInputCount).toBe(0);
+  expect(errors).toEqual([]);
+});
