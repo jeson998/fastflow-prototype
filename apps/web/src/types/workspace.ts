@@ -1,8 +1,9 @@
-import type { BillId, NoteId, TaskColumn, TaskId } from "@fastflow/domain";
+import type { BillId, NoteId, TaskColumn, TaskComment, TaskId, TaskPriority, TaskRecurrence } from "@fastflow/domain";
 
-export type WorkspaceView = "tasks" | "board" | "ledger" | "notes";
+export type WorkspaceView = "tasks" | "board" | "schedule" | "ledger" | "notes";
 export type HostMode = "desktop-panel" | "web";
 export type TaskFilterTab = "today" | "week" | "inbox" | "all";
+export type TaskSortMode = "smart" | "dueDate" | "priority" | "estimate";
 export type LedgerScope = "personal" | "team" | "project";
 export type LedgerTypeFilter = "all" | "out" | "in" | "reimburse";
 export type NoteFilterTab = "all" | "pinned" | "inbox" | "converted";
@@ -35,6 +36,10 @@ export interface TaskExtra {
   subtasks: TaskSubtask[];
   blockedByIds: TaskId[];
   startDate: string | null;
+  estimateHours?: number | null;
+  isMilestone?: boolean;
+  recurrence?: TaskRecurrence | null;
+  comments?: TaskComment[];
   sourceNoteId: NoteId | null;
   summary: string;
 }
@@ -46,6 +51,38 @@ export interface BillExtra {
   payerId: string;
 }
 
+export interface TaskTemplateItem {
+  title: string;
+  projectId?: string | null;
+  assigneeId?: string;
+  priority?: TaskPriority;
+  column?: Exclude<TaskColumn, null>;
+  startOffsetDays: number;
+  dueOffsetDays: number;
+  estimateHours?: number | null;
+  isMilestone?: boolean;
+  recurrence?: TaskRecurrence | null;
+  blockedByIndices?: number[];
+  subtasks?: string[];
+  summary?: string;
+}
+
+export interface TaskTemplate {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  builtIn?: boolean;
+  tasks: TaskTemplateItem[];
+}
+
+export type WipLimits = Partial<Record<Exclude<TaskColumn, null>, number>>;
+
+export const DEFAULT_WIP_LIMITS: WipLimits = {
+  doing: 4,
+  review: 3,
+};
+
 export interface WorkspaceMetaStore {
   version: 1;
   seeded: boolean;
@@ -53,6 +90,8 @@ export interface WorkspaceMetaStore {
   projects: WorkspaceProject[];
   taskExtras: Record<TaskId, TaskExtra>;
   billExtras: Record<BillId, BillExtra>;
+  wipLimits?: WipLimits;
+  templates?: TaskTemplate[];
 }
 
 export type InspectorSelection =

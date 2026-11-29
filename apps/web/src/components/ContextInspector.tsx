@@ -1,5 +1,30 @@
-import type { Bill, Note, Task, TaskColumn, TaskPriority } from "@fastflow/domain";
-import { ArrowRight, Check, CheckSquare, Link2, Pin, Plus, Trash2, Wallet, X } from "lucide-react";
+import {
+  getDependentTasks,
+  wouldCreateDependencyCycle,
+  type Bill,
+  type Note,
+  type Task,
+  type TaskColumn,
+  type TaskComment,
+  type TaskPriority,
+  type TaskRecurrenceFrequency,
+} from "@fastflow/domain";
+import {
+  ArrowRight,
+  BookmarkPlus,
+  Check,
+  CheckSquare,
+  Flag,
+  Link2,
+  MessageSquare,
+  Pin,
+  Plus,
+  Repeat,
+  Send,
+  Trash2,
+  Wallet,
+  X,
+} from "lucide-react";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import {
@@ -13,7 +38,7 @@ import {
   type TeamMember,
   type WorkspaceProject,
 } from "../types/workspace";
-import { formatSignedMoney } from "../utils/format";
+import { formatCommentTime, formatSignedMoney } from "../utils/format";
 import { DatePickerPopover } from "./DatePickerPopover";
 
 interface ContextInspectorProps {
@@ -25,9 +50,11 @@ interface ContextInspectorProps {
   billExtras: Record<string, BillExtra>;
   projects: WorkspaceProject[];
   members: TeamMember[];
+  currentMember: TeamMember;
   onClose: () => void;
   onUpdateTask: (task: Task, extraPatch?: Partial<TaskExtra>) => void;
   onDeleteTask: (task: Task) => void;
+  onSaveAsTemplate: (task: Task) => void;
   onUpdateBill: (bill: Bill, extraPatch?: Partial<BillExtra>) => void;
   onDeleteBill: (bill: Bill) => void;
   onUpdateNote: (note: Note) => void;
@@ -52,6 +79,15 @@ const PRIORITY_OPTIONS: { id: TaskPriority; label: string }[] = [
   { id: null, label: "无" },
 ];
 
+const RECURRENCE_OPTIONS: { id: TaskRecurrenceFrequency | null; label: string }[] = [
+  { id: null, label: "不重复" },
+  { id: "daily", label: "每天" },
+  { id: "weekly", label: "每周" },
+  { id: "monthly", label: "每月" },
+];
+
+const ESTIMATE_PRESETS = [1, 2, 4, 8] as const;
+
 const SCOPE_OPTIONS: { id: LedgerScope; label: string }[] = [
   { id: "personal", label: "个人账" },
   { id: "team", label: "团队公账" },
@@ -69,9 +105,11 @@ export function ContextInspector({
   billExtras,
   projects,
   members,
+  currentMember,
   onClose,
   onUpdateTask,
   onDeleteTask,
+  onSaveAsTemplate,
   onUpdateBill,
   onDeleteBill,
   onUpdateNote,
@@ -82,21 +120,41 @@ export function ContextInspector({
 }: ContextInspectorProps) {
   const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
   const [newTag, setNewTag] = useState("");
+  const [depQuery, setDepQuery] = useState("");
+  const [depWarning, setDepWarning] = useState("");
+  const [commentText, setCommentText] = useState("");
 
   if (!selection) return null;
 
   if (selection.type === "task") {
     const task = tasks.find((item) => item.id === selection.id);
     if (!task) return null;
-    const extra: TaskExtra = taskExtras[task.id] ?? {
-      subtasks: [],
-      blockedByIds: [],
-      startDate: null,
-      sourceNoteId: null,
-      summary: "",
+    const rawExtra = taskExtras[task.id];
+    const extra: TaskExtra = {
+      subtasks: rawExtra?.subtasks ?? task.subtasks ?? [],
+      blockedByIds: rawExtra?.blockedByIds ?? task.blockedByIds ?? [],
+      startDate: rawExtra?.startDate !== undefined ? rawExtra.startDate : (task.startDate ?? null),
+      estimateHours: rawExtra?.estimateHours !== undefined ? rawExtra.estimateHours : (task.estimateHours ?? null),
+      isMilestone: rawExtra?.isMilestone !== undefined ? rawExtra.isMilestone : Boolean(task.isMilestone),
+      recurrence: rawExtra?.recurrence !== undefined ? rawExtra.recurrence : (task.recurrence ?? null),
+      comments: rawExtra?.comments ?? task.comments ?? [],
+      sourceNoteId: rawExtra?.sourceNoteId !== undefined ? rawExtra.sourceNoteId : (task.sourceNoteId ?? null),
+      summary: rawExtra?.summary ?? task.summary ?? "",
     };
+
     const sourceNote = extra.sourceNoteId ? notes.find((n) => n.id === extra.sourceNoteId) : null;
-    const availableBlockers = tasks.filter((item) => item.id !== task.id && !extra.blockedByIds.includes(item.id));
+
+    // Build normalized graph snapshot for accurate cycle detection & downstream lookup
+    const tasksWithDeps = tasks.map((item) => ({
+      ...item,
+      blockedByIds: taskExtras[item.id]?.blockedByIds ?? item.blockedByIds ?? [],
+    }));
+    const downstreamTasks = getDependentTasks(tasksWithDeps, task.id);
+
+    const trimmedDepQuery = depQuery.trim().toLowerCase();
+    const candidateBlockers = tasks
+      .filter((item) => item.id !== task.id && !extra.blockedByIds.includes(item.id))
+      .filter((item) => !trimmedDepQuery || item.title.toLowerCase().includes(trimmedDepQuery));
 
     function handleAddSubtask(event: FormEvent<HTMLFormElement>) {
       event.preventDefault();
@@ -109,11 +167,69 @@ export function ContextInspector({
       setNewSubtaskTitle("");
     }
 
+    function handleAddBlocker(candidate: Task) {
+      if (!task) return;
+      if (wouldCreateDependencyCycle(tasksWithDeps, task.id, candidate.id)) {
+        setDepWarning(`无法添加：关联「${candidate.title.slice(0, 14)}」将形成循环依赖`);
+        return;
+      }
+      setDepWarning("");
+      onUpdateTask(task, {
+        blockedByIds: [...extra.blockedByIds, candidate.id],
+      });
+      setDepQuery("");
+    }
+
+    function handleToggleCollaborator(memberId: string) {
+      if (!task) return;
+      const exists = task.collaboratorIds.includes(memberId);
+      const next = exists ? task.collaboratorIds.filter((id) => id !== memberId) : [...task.collaboratorIds, memberId];
+      onUpdateTask({ ...task, collaboratorIds: next });
+    }
+
+    function handleEstimateChange(rawValue: string) {
+      if (!task) return;
+      if (!rawValue.trim()) {
+        onUpdateTask({ ...task, estimateHours: null }, { estimateHours: null });
+        return;
+      }
+      const parsed = Number(rawValue);
+      if (!Number.isFinite(parsed) || parsed < 0) return;
+      const rounded = Math.round(parsed * 10) / 10;
+      onUpdateTask({ ...task, estimateHours: rounded }, { estimateHours: rounded });
+    }
+
+    function handleAddComment(event: FormEvent<HTMLFormElement>) {
+      event.preventDefault();
+      if (!task) return;
+      const content = commentText.trim();
+      if (!content) return;
+      const entry: TaskComment = {
+        id: `cmt-${Date.now()}`,
+        authorId: currentMember.id,
+        authorName: currentMember.name,
+        content,
+        createdAt: new Date().toISOString(),
+      };
+      const nextComments = [...(extra.comments ?? []), entry];
+      onUpdateTask({ ...task, comments: nextComments }, { comments: nextComments });
+      setCommentText("");
+    }
+
     return (
       <aside className="ff-inspector" aria-label="任务详情抽屉">
         <div className="ff-inspector-head">
           <span className="ff-inspector-kind">任务详情</span>
           <div className="ff-inspector-head-actions">
+            <button
+              type="button"
+              className="ff-icon-btn-sm"
+              aria-label="存为模板"
+              title="将当前任务保存至模板库"
+              onClick={() => onSaveAsTemplate(task)}
+            >
+              <BookmarkPlus size={16} strokeWidth={1.5} />
+            </button>
             <button
               type="button"
               className="ff-icon-btn-sm ff-danger-icon"
@@ -176,6 +292,40 @@ export function ContextInspector({
 
           <div className="ff-inspector-grid-2">
             <div className="ff-inspector-section">
+              <span className="ff-inspector-label">开始排期</span>
+              <DatePickerPopover
+                value={extra.startDate}
+                label="开始日期"
+                placeholder="未设开始"
+                dialogLabel="选择开始日期"
+                clearLabel="清除开始排期"
+                align="left"
+                onChange={(nextStart) => {
+                  const nextDue = nextStart && task.dueDate && nextStart > task.dueDate ? nextStart : task.dueDate;
+                  onUpdateTask({ ...task, startDate: nextStart, dueDate: nextDue }, { startDate: nextStart });
+                }}
+              />
+            </div>
+
+            <div className="ff-inspector-section">
+              <span className="ff-inspector-label">截止排期</span>
+              <DatePickerPopover
+                value={task.dueDate}
+                label="截止日期"
+                placeholder="未设排期"
+                dialogLabel="选择截止日期"
+                clearLabel="清除截止排期"
+                onChange={(nextDate) => {
+                  const nextStart =
+                    nextDate && extra.startDate && nextDate < extra.startDate ? nextDate : extra.startDate;
+                  onUpdateTask({ ...task, dueDate: nextDate, startDate: nextStart }, { startDate: nextStart });
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="ff-inspector-grid-2">
+            <div className="ff-inspector-section">
               <span className="ff-inspector-label">优先级</span>
               <div className="ff-chip-wrap">
                 {PRIORITY_OPTIONS.map((option) => (
@@ -192,11 +342,74 @@ export function ContextInspector({
             </div>
 
             <div className="ff-inspector-section">
-              <span className="ff-inspector-label">截止排期</span>
-              <DatePickerPopover
-                value={task.dueDate}
-                onChange={(nextDate) => onUpdateTask({ ...task, dueDate: nextDate })}
+              <span className="ff-inspector-label">里程碑</span>
+              <div className="ff-chip-wrap">
+                <button
+                  type="button"
+                  className={`ff-option-chip ${extra.isMilestone ? "is-active" : ""}`}
+                  aria-pressed={Boolean(extra.isMilestone)}
+                  onClick={() => {
+                    const next = !extra.isMilestone;
+                    onUpdateTask({ ...task, isMilestone: next }, { isMilestone: next });
+                  }}
+                >
+                  <Flag size={13} strokeWidth={1.5} />
+                  <span>{extra.isMilestone ? "关键里程碑" : "标记里程碑"}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="ff-inspector-section">
+            <span className="ff-inspector-label">预估工时（小时）</span>
+            <div className="ff-estimate-row">
+              <input
+                type="number"
+                min={0}
+                step={0.5}
+                className="ff-field-input ff-mono ff-estimate-input"
+                aria-label="预估工时"
+                value={extra.estimateHours ?? ""}
+                placeholder="0"
+                onChange={(event) => handleEstimateChange(event.target.value)}
               />
+              <div className="ff-chip-wrap">
+                {ESTIMATE_PRESETS.map((hrs) => (
+                  <button
+                    key={hrs}
+                    type="button"
+                    className={`ff-option-chip ff-mono ${extra.estimateHours === hrs ? "is-active" : ""}`}
+                    onClick={() => onUpdateTask({ ...task, estimateHours: hrs }, { estimateHours: hrs })}
+                  >
+                    {hrs}h
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="ff-inspector-section">
+            <span className="ff-inspector-label">
+              <Repeat size={12} strokeWidth={1.5} /> 周期重复
+            </span>
+            <div className="ff-chip-wrap">
+              {RECURRENCE_OPTIONS.map((option) => {
+                const active = (extra.recurrence?.frequency ?? null) === option.id;
+                return (
+                  <button
+                    key={String(option.id)}
+                    type="button"
+                    className={`ff-option-chip ${active ? "is-active" : ""}`}
+                    aria-pressed={active}
+                    onClick={() => {
+                      const nextRec = option.id ? { frequency: option.id, interval: 1 } : null;
+                      onUpdateTask({ ...task, recurrence: nextRec }, { recurrence: nextRec });
+                    }}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -213,6 +426,27 @@ export function ContextInspector({
                   {member.name}
                 </button>
               ))}
+            </div>
+          </div>
+
+          <div className="ff-inspector-section">
+            <span className="ff-inspector-label">协作者</span>
+            <div className="ff-chip-wrap">
+              {members.map((member) => {
+                const active = task.collaboratorIds.includes(member.id);
+                return (
+                  <button
+                    key={`collab-${member.id}`}
+                    type="button"
+                    className={`ff-option-chip ${active ? "is-active" : ""}`}
+                    aria-pressed={active}
+                    onClick={() => handleToggleCollaborator(member.id)}
+                  >
+                    {active ? <Check size={12} strokeWidth={1.8} /> : null}
+                    <span>{member.name}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -317,11 +551,12 @@ export function ContextInspector({
                         type="button"
                         className="ff-icon-btn-xs"
                         aria-label={`移除依赖 ${blocker.title}`}
-                        onClick={() =>
+                        onClick={() => {
+                          setDepWarning("");
                           onUpdateTask(task, {
                             blockedByIds: extra.blockedByIds.filter((id) => id !== depId),
-                          })
-                        }
+                          });
+                        }}
                       >
                         <X size={13} strokeWidth={1.5} />
                       </button>
@@ -330,25 +565,63 @@ export function ContextInspector({
                 })}
               </ul>
             )}
-            {availableBlockers.length > 0 ? (
+
+            {depWarning ? (
+              <p className="ff-dep-warning" role="alert">
+                {depWarning}
+              </p>
+            ) : null}
+
+            <input
+              className="ff-field-input"
+              aria-label="搜索前置依赖任务"
+              value={depQuery}
+              onChange={(event) => {
+                setDepQuery(event.target.value);
+                setDepWarning("");
+              }}
+              placeholder="搜索任务标题以添加前置阻塞…"
+            />
+
+            {candidateBlockers.length > 0 ? (
               <div className="ff-dep-quick-add">
-                {availableBlockers.slice(0, 2).map((candidate) => (
+                {candidateBlockers.slice(0, trimmedDepQuery ? 5 : 3).map((candidate) => (
                   <button
                     key={candidate.id}
                     type="button"
                     className="ff-option-chip"
-                    onClick={() =>
-                      onUpdateTask(task, {
-                        blockedByIds: [...extra.blockedByIds, candidate.id],
-                      })
-                    }
+                    onClick={() => handleAddBlocker(candidate)}
                   >
-                    + 关联「{candidate.title.slice(0, 10)}…」
+                    + {candidate.title.slice(0, 14)}
+                    {candidate.title.length > 14 ? "…" : ""}
                   </button>
                 ))}
               </div>
             ) : null}
           </div>
+
+          {downstreamTasks.length > 0 ? (
+            <div className="ff-inspector-section">
+              <div className="ff-inspector-label-row">
+                <span className="ff-inspector-label">被此任务阻塞的下游任务</span>
+                <span className="ff-mono ff-muted-text">{downstreamTasks.length}</span>
+              </div>
+              <ul className="ff-dep-list">
+                {downstreamTasks.map((depTask) => (
+                  <li key={depTask.id} className="ff-dep-row">
+                    <button
+                      type="button"
+                      className="ff-dep-jump"
+                      onClick={() => onNavigateSelection({ type: "task", id: depTask.id })}
+                    >
+                      <ArrowRight size={13} strokeWidth={1.5} />
+                      <span className={depTask.completed ? "is-done" : ""}>{depTask.title}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
 
           <div className="ff-inspector-section">
             <span className="ff-inspector-label">任务说明</span>
@@ -360,6 +633,44 @@ export function ContextInspector({
               onChange={(event) => onUpdateTask(task, { summary: event.target.value })}
               placeholder="补充背景或验收标准"
             />
+          </div>
+
+          <div className="ff-inspector-section">
+            <div className="ff-inspector-label-row">
+              <span className="ff-inspector-label">
+                <MessageSquare size={12} strokeWidth={1.5} /> 活动评论流
+              </span>
+              <span className="ff-mono ff-muted-text">{(extra.comments ?? []).length}</span>
+            </div>
+
+            {(extra.comments ?? []).length === 0 ? (
+              <p className="ff-empty-compact">暂无活动评论</p>
+            ) : (
+              <ul className="ff-comment-list">
+                {(extra.comments ?? []).map((comment) => (
+                  <li key={comment.id} className="ff-comment-item">
+                    <div className="ff-comment-head">
+                      <span className="ff-comment-author">{comment.authorName}</span>
+                      <span className="ff-comment-time ff-mono">{formatCommentTime(comment.createdAt)}</span>
+                    </div>
+                    <p className="ff-comment-content">{comment.content}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <form className="ff-inline-add-form" onSubmit={handleAddComment}>
+              <input
+                className="ff-field-input"
+                aria-label="输入任务评论"
+                value={commentText}
+                onChange={(event) => setCommentText(event.target.value)}
+                placeholder="记录进展或 @协作说明，回车发送"
+              />
+              <button type="submit" className="ff-icon-btn-sm" aria-label="发送评论">
+                <Send size={14} strokeWidth={1.5} />
+              </button>
+            </form>
           </div>
         </div>
       </aside>

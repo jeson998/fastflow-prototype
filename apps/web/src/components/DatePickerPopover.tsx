@@ -5,6 +5,11 @@ import { DEMO_TODAY } from "../utils/format";
 interface DatePickerPopoverProps {
   value: string | null;
   onChange: (nextDate: string | null) => void;
+  label?: string;
+  placeholder?: string;
+  dialogLabel?: string;
+  clearLabel?: string;
+  align?: "left" | "right";
 }
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
@@ -21,7 +26,15 @@ function parseYmd(dateStr: string): { year: number; monthIndex: number } {
   };
 }
 
-export function DatePickerPopover({ value, onChange }: DatePickerPopoverProps) {
+export function DatePickerPopover({
+  value,
+  onChange,
+  label = "截止日期",
+  placeholder = "未设排期",
+  dialogLabel = "选择截止日期",
+  clearLabel = "清除截止排期",
+  align = "right",
+}: DatePickerPopoverProps) {
   const [open, setOpen] = useState(false);
   const initial = parseYmd(value ?? DEMO_TODAY);
   const [viewYear, setViewYear] = useState(initial.year);
@@ -72,7 +85,7 @@ export function DatePickerPopover({ value, onChange }: DatePickerPopoverProps) {
       <button
         type="button"
         className="ff-datepicker-trigger"
-        aria-label="截止日期"
+        aria-label={label}
         aria-expanded={open}
         onClick={() => {
           const base = parseYmd(value ?? DEMO_TODAY);
@@ -82,13 +95,13 @@ export function DatePickerPopover({ value, onChange }: DatePickerPopoverProps) {
         }}
       >
         <Calendar size={14} strokeWidth={1.5} className="ff-muted-icon" />
-        <span className={value ? "ff-mono" : "ff-muted-text"}>{value ?? "未设排期"}</span>
+        <span className={value ? "ff-mono" : "ff-muted-text"}>{value ?? placeholder}</span>
         {value ? (
           <span
             role="button"
             tabIndex={0}
             className="ff-datepicker-clear"
-            aria-label="清除截止日期"
+            aria-label={`清除${label}`}
             onClick={(event) => {
               event.stopPropagation();
               pickDate(null);
@@ -107,7 +120,11 @@ export function DatePickerPopover({ value, onChange }: DatePickerPopoverProps) {
       </button>
 
       {open ? (
-        <div className="ff-datepicker-popover" role="dialog" aria-label="选择截止日期">
+        <div
+          className={`ff-datepicker-popover ${align === "left" ? "is-align-left" : ""}`}
+          role="dialog"
+          aria-label={dialogLabel}
+        >
           <div className="ff-datepicker-presets">
             {quickPresets.map((preset) => (
               <button
@@ -159,7 +176,7 @@ export function DatePickerPopover({ value, onChange }: DatePickerPopoverProps) {
 
           {value ? (
             <button type="button" className="ff-datepicker-clear-row" onClick={() => pickDate(null)}>
-              清除截止排期
+              {clearLabel}
             </button>
           ) : null}
         </div>

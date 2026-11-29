@@ -18,6 +18,10 @@ export function KeycapBar({ hostMode, syncStatus }: KeycapBarProps) {
           <span>检索</span>
         </span>
         <span className="ff-keycap-item">
+          <kbd className="ff-kbd">Ctrl+Z</kbd>
+          <span>撤销</span>
+        </span>
+        <span className="ff-keycap-item">
           <kbd className="ff-kbd">Esc</kbd>
           <span>{hostMode === "desktop-panel" ? "收起浮窗" : "关闭抽屉"}</span>
         </span>

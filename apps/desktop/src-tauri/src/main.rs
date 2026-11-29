@@ -427,7 +427,7 @@ fn current_target_logical_size(shell: &ShellState, group: &str) -> (f64, f64) {
 }
 
 fn apply_size_group_inner(app: &AppHandle, group: &str, force: bool) -> Result<(), String> {
-    let normalized = if group == "kanban" || group == "board" {
+    let normalized = if group == "kanban" || group == "board" || group == "schedule" {
         "kanban"
     } else {
         "workspace"
@@ -596,7 +596,11 @@ fn dock_select_view(app: AppHandle, view: String) -> Result<(), String> {
     }
 
     *shell.view.lock().unwrap() = normalized_view.clone();
-    let target_group = if normalized_view == "board" { "kanban" } else { "workspace" };
+    let target_group = if normalized_view == "board" || normalized_view == "schedule" {
+        "kanban"
+    } else {
+        "workspace"
+    };
     let _ = apply_size_group_inner(&app, target_group, false);
     show_main_panel(&app);
     let _ = app.emit_to(

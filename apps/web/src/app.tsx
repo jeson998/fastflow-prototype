@@ -1,6 +1,13 @@
 import { parseCapture, type CaptureResult } from "@fastflow/ai";
 import { createBill, createNote, createTask } from "@fastflow/application";
-import type { Bill, Note, Task, TaskColumn } from "@fastflow/domain";
+import {
+  createNextRecurringTask,
+  shiftDateByDays,
+  type Bill,
+  type Note,
+  type Task,
+  type TaskColumn,
+} from "@fastflow/domain";
 import { exportWorkspace, importWorkspace } from "@fastflow/storage";
 import {
   FastFlowApiClient,
@@ -10,6 +17,7 @@ import {
   type WorkspaceSummary,
 } from "@fastflow/sync";
 import type { ThemeMode } from "@fastflow/ui";
+import { Undo2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createWorkspaceStorage, DEFAULT_API_URL, readLocalApiUrl, readLocalMetaStore } from "./bridge/storage";
@@ -35,24 +43,29 @@ import { KanbanView, type KanbanTaskPatch } from "./components/KanbanView";
 import { KeycapBar } from "./components/KeycapBar";
 import { LedgerView } from "./components/LedgerView";
 import { NotesView } from "./components/NotesView";
+import { ScheduleView } from "./components/ScheduleView";
 import { SyncPopover } from "./components/SyncPopover";
+import { TemplatesModal } from "./components/TemplatesModal";
 import { TopCaptureBar, type CaptureOverride } from "./components/TopCaptureBar";
-import { TasksView } from "./components/TasksView";
+import { TasksView, type BatchTaskPatch } from "./components/TasksView";
 import { WindowResizeHandles } from "./components/WindowResizeHandles";
 import { createDemoWorkspaceSeed, DEFAULT_MEMBERS } from "./data/seed";
-import type {
-  BillExtra,
-  HostMode,
-  InspectorSelection,
-  LedgerScope,
-  LedgerTypeFilter,
-  ReimbursementStatus,
-  TaskExtra,
-  TaskFilterTab,
-  WorkspaceMetaStore,
-  WorkspaceView,
+import {
+  DEFAULT_WIP_LIMITS,
+  type BillExtra,
+  type HostMode,
+  type InspectorSelection,
+  type LedgerScope,
+  type LedgerTypeFilter,
+  type ReimbursementStatus,
+  type TaskExtra,
+  type TaskFilterTab,
+  type TaskSortMode,
+  type TaskTemplate,
+  type WorkspaceMetaStore,
+  type WorkspaceView,
 } from "./types/workspace";
-import { DEMO_MONTH, DEMO_TODAY, resolveDueTextToDate } from "./utils/format";
+import { DEMO_MONTH, DEMO_TODAY, diffDays, resolveDueTextToDate } from "./utils/format";
 
 const THEME_STORAGE_KEY = "fastflow.theme.v1";
 const HOST_STORAGE_KEY = "fastflow.host.v1";
@@ -78,6 +91,41 @@ function readInitialHost(): HostMode {
   return "desktop-panel";
 }
 
+interface UndoHistoryEntry {
+  label: string;
+  beforeTasks: Task[];
+  beforeTaskExtras: Record<string, TaskExtra>;
+  afterTasks: Task[];
+  afterTaskExtras: Record<string, TaskExtra>;
+}
+
+const MAX_UNDO_DEPTH = 40;
+
+function cloneTasks(list: Task[]): Task[] {
+  return list.map((item) => ({
+    ...item,
+    collaboratorIds: [...item.collaboratorIds],
+    ...(item.subtasks ? { subtasks: item.subtasks.map((st) => ({ ...st })) } : {}),
+    ...(item.blockedByIds ? { blockedByIds: [...item.blockedByIds] } : {}),
+    ...(item.recurrence ? { recurrence: { ...item.recurrence } } : {}),
+    ...(item.comments ? { comments: item.comments.map((c) => ({ ...c })) } : {}),
+  }));
+}
+
+function cloneTaskExtras(extras: Record<string, TaskExtra>): Record<string, TaskExtra> {
+  const out: Record<string, TaskExtra> = {};
+  for (const [id, extra] of Object.entries(extras)) {
+    out[id] = {
+      ...extra,
+      subtasks: extra.subtasks.map((st) => ({ ...st })),
+      blockedByIds: [...extra.blockedByIds],
+      ...(extra.recurrence ? { recurrence: { ...extra.recurrence } } : {}),
+      ...(extra.comments ? { comments: extra.comments.map((c) => ({ ...c })) } : {}),
+    };
+  }
+  return out;
+}
+
 function attachTaskExtra(task: Task, extra?: TaskExtra): Task {
   if (!extra) return task;
   return {
@@ -85,6 +133,10 @@ function attachTaskExtra(task: Task, extra?: TaskExtra): Task {
     subtasks: extra.subtasks,
     blockedByIds: extra.blockedByIds,
     startDate: extra.startDate,
+    estimateHours: extra.estimateHours !== undefined ? extra.estimateHours : (task.estimateHours ?? null),
+    isMilestone: extra.isMilestone !== undefined ? extra.isMilestone : Boolean(task.isMilestone),
+    recurrence: extra.recurrence !== undefined ? extra.recurrence : (task.recurrence ?? null),
+    comments: extra.comments !== undefined ? extra.comments : (task.comments ?? []),
     sourceNoteId: extra.sourceNoteId,
     summary: extra.summary,
   };
@@ -114,6 +166,10 @@ function reconcileMetaFromEntities(
       task.subtasks !== undefined ||
       task.blockedByIds !== undefined ||
       task.startDate !== undefined ||
+      task.estimateHours !== undefined ||
+      task.isMilestone !== undefined ||
+      task.recurrence !== undefined ||
+      task.comments !== undefined ||
       task.sourceNoteId !== undefined ||
       task.summary !== undefined
     ) {
@@ -122,6 +178,10 @@ function reconcileMetaFromEntities(
         subtasks: task.subtasks ?? existing?.subtasks ?? [],
         blockedByIds: task.blockedByIds ?? existing?.blockedByIds ?? [],
         startDate: task.startDate !== undefined ? task.startDate : (existing?.startDate ?? null),
+        estimateHours: task.estimateHours !== undefined ? task.estimateHours : (existing?.estimateHours ?? null),
+        isMilestone: task.isMilestone !== undefined ? task.isMilestone : Boolean(existing?.isMilestone),
+        recurrence: task.recurrence !== undefined ? task.recurrence : (existing?.recurrence ?? null),
+        comments: task.comments ?? existing?.comments ?? [],
         sourceNoteId: task.sourceNoteId !== undefined ? task.sourceNoteId : (existing?.sourceNoteId ?? null),
         summary: task.summary !== undefined ? task.summary : (existing?.summary ?? ""),
       };
@@ -176,6 +236,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
   const [view, setView] = useState<WorkspaceView>("tasks");
   const [taskFilterTab, setTaskFilterTab] = useState<TaskFilterTab>("today");
+  const [taskSortMode, setTaskSortMode] = useState<TaskSortMode>("smart");
   const [onlyMine, setOnlyMine] = useState(false);
   const [selectedProjectFilter, setSelectedProjectFilter] = useState<string | null>(null);
 
@@ -191,7 +252,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
   const [selection, setSelection] = useState<InspectorSelection>(null);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [undoToast, setUndoToast] = useState<string | null>(null);
 
   const [captureText, setCaptureText] = useState("");
   const [captureOverride, setCaptureOverride] = useState<CaptureOverride>("auto");
@@ -216,19 +279,38 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   const captureInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const undoToastTimerRef = useRef<number | null>(null);
   const lastSizeGroupRef = useRef<"workspace" | "kanban">("workspace");
   const sessionRef = useRef<AuthSession | null>(null);
   const apiUrlRef = useRef<string>(apiUrl);
+  const tasksRef = useRef<Task[]>(tasks);
+  const metaRef = useRef<WorkspaceMetaStore>(meta);
+  const undoStackRef = useRef<UndoHistoryEntry[]>([]);
+  const redoStackRef = useRef<UndoHistoryEntry[]>([]);
   const syncInFlightRef = useRef(false);
   const syncQueuedRef = useRef(false);
 
   sessionRef.current = session;
   apiUrlRef.current = apiUrl;
+  tasksRef.current = tasks;
+  metaRef.current = meta;
 
   function showToast(message: string) {
     setCaptureToast(message);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setCaptureToast(""), 2800);
+  }
+
+  function showUndoNotice(label: string) {
+    setUndoToast(label);
+    if (undoToastTimerRef.current) window.clearTimeout(undoToastTimerRef.current);
+    undoToastTimerRef.current = window.setTimeout(() => setUndoToast(null), 4000);
+  }
+
+  function pushUndoHistory(entry: UndoHistoryEntry) {
+    undoStackRef.current = [...undoStackRef.current.slice(-(MAX_UNDO_DEPTH - 1)), entry];
+    redoStackRef.current = [];
+    showUndoNotice(entry.label);
   }
 
   function updateMeta(updater: (prev: WorkspaceMetaStore) => WorkspaceMetaStore) {
@@ -344,7 +426,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     void listenPanelCommand((cmd) => {
       if (!active) return;
       if (cmd.kind === "select-view") {
-        lastSizeGroupRef.current = cmd.view === "board" ? "kanban" : "workspace";
+        lastSizeGroupRef.current = cmd.view === "board" || cmd.view === "schedule" ? "kanban" : "workspace";
         setView(cmd.view);
         setSelection(null);
       } else if (cmd.kind === "capture") {
@@ -392,7 +474,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
   useEffect(() => {
     if (!isNativePanel) return;
-    const nextGroup: "workspace" | "kanban" = view === "board" ? "kanban" : "workspace";
+    const nextGroup: "workspace" | "kanban" = view === "board" || view === "schedule" ? "kanban" : "workspace";
     if (lastSizeGroupRef.current === nextGroup) return;
     lastSizeGroupRef.current = nextGroup;
     void panelSetSizeGroup(nextGroup);
@@ -417,9 +499,24 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         return;
       }
 
+      if (!inEditable && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        if (event.shiftKey) void handleRedo();
+        else void handleUndo();
+        return;
+      }
+
+      if (!inEditable && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
+        event.preventDefault();
+        void handleRedo();
+        return;
+      }
+
       if (event.key === "Escape") {
         if (commandOpen) {
           setCommandOpen(false);
+        } else if (templatesOpen) {
+          setTemplatesOpen(false);
         } else if (syncOpen) {
           setSyncOpen(false);
         } else if (selection) {
@@ -445,7 +542,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [captureText, commandOpen, hostMode, isNativePanel, panelOpen, selection, syncOpen]);
+  }, [captureText, commandOpen, hostMode, isNativePanel, panelOpen, selection, syncOpen, templatesOpen]);
 
   async function synchronize(activeSession = sessionRef.current, targetUrl = apiUrlRef.current) {
     if (!activeSession) {
@@ -543,6 +640,8 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     if (parsed.kind === "command") {
       const cmd = parsed.command ?? "";
       if (cmd === "kanban" || cmd === "board") setView("board");
+      else if (cmd === "schedule" || cmd === "排期") setView("schedule");
+      else if (cmd === "templates" || cmd === "模板") setTemplatesOpen(true);
       else if (cmd === "ledger" || cmd === "bill") setView("ledger");
       else if (cmd === "notes" || cmd === "note") setView("notes");
       else if (cmd === "tasks" || cmd === "today") setView("tasks");
@@ -568,6 +667,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
       if (targetKind === "task") {
         const dueDate = resolveDueTextToDate(item.dueText);
+        const startDate = item.startDateText ? resolveDueTextToDate(item.startDateText) : DEMO_TODAY;
         const created = await createTask(
           {
             title: item.title || trimmed,
@@ -575,6 +675,10 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
             assigneeId: memberId,
             priority: item.priority,
             dueDate,
+            startDate,
+            estimateHours: item.estimateHours,
+            isMilestone: item.isMilestone,
+            recurrence: item.recurrence,
             column: "week",
           },
           { taskRepository, ...common },
@@ -582,7 +686,11 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         const extra: TaskExtra = {
           subtasks: [],
           blockedByIds: [],
-          startDate: DEMO_TODAY,
+          startDate,
+          estimateHours: item.estimateHours,
+          isMilestone: item.isMilestone,
+          recurrence: item.recurrence,
+          comments: [],
           sourceNoteId: null,
           summary: "",
         };
@@ -650,6 +758,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         for (const component of parsed.components) {
           await createOne(component);
         }
+        showToast(`已批量创建 ${parsed.components.length} 条记录`);
       } else {
         const forced = captureOverride === "auto" ? undefined : captureOverride;
         await createOne(parsed, forced);
@@ -662,22 +771,145 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     }
   }
 
+  async function applyTaskStateSnapshot(targetTasks: Task[], targetExtras: Record<string, TaskExtra>): Promise<Task[]> {
+    const currentList = tasksRef.current;
+    const currentMap = new Map(currentList.map((item) => [item.id, item]));
+    const targetMap = new Map(targetTasks.map((item) => [item.id, item]));
+    const nowIso = new Date().toISOString();
+
+    const normalizedTargets: Task[] = [];
+    for (const item of targetTasks) {
+      const existing = currentMap.get(item.id);
+      const attached = attachTaskExtra(item, targetExtras[item.id]);
+      const changed = !existing || JSON.stringify(existing) !== JSON.stringify(attached);
+      if (changed) {
+        const bumped: Task = {
+          ...attached,
+          updatedAt: nowIso,
+          version: Math.max(existing?.version ?? 0, attached.version) + 1,
+          deviceId: sessionRef.current?.deviceId ?? attached.deviceId,
+        };
+        await taskRepository.save(bumped);
+        await enqueueChange("task", bumped, { operation: "upsert", triggerSync: false });
+        normalizedTargets.push(bumped);
+      } else {
+        normalizedTargets.push(existing);
+      }
+    }
+
+    for (const existing of currentList) {
+      if (!targetMap.has(existing.id)) {
+        await taskRepository.remove(existing.id);
+        await enqueueChange("task", existing, { operation: "delete", triggerSync: false });
+      }
+    }
+
+    setTasks(normalizedTargets);
+    tasksRef.current = normalizedTargets;
+    updateMeta((prev) => ({ ...prev, taskExtras: cloneTaskExtras(targetExtras) }));
+    setSelection((prev) => (prev?.type === "task" && !targetMap.has(prev.id) ? null : prev));
+    void synchronize();
+    return normalizedTargets;
+  }
+
+  async function handleUndo() {
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+    const entry = stack[stack.length - 1]!;
+    undoStackRef.current = stack.slice(0, -1);
+    redoStackRef.current = [...redoStackRef.current.slice(-(MAX_UNDO_DEPTH - 1)), entry];
+    await applyTaskStateSnapshot(entry.beforeTasks, entry.beforeTaskExtras);
+    setUndoToast(null);
+    showToast(`已撤销：${entry.label}`);
+  }
+
+  async function handleRedo() {
+    const stack = redoStackRef.current;
+    if (stack.length === 0) return;
+    const entry = stack[stack.length - 1]!;
+    redoStackRef.current = stack.slice(0, -1);
+    undoStackRef.current = [...undoStackRef.current.slice(-(MAX_UNDO_DEPTH - 1)), entry];
+    await applyTaskStateSnapshot(entry.afterTasks, entry.afterTaskExtras);
+    showUndoNotice(`已重做：${entry.label}`);
+  }
+
   async function toggleTask(task: Task) {
+    const beforeTasks = cloneTasks(tasksRef.current);
+    const beforeTaskExtras = cloneTaskExtras(metaRef.current.taskExtras);
+
     const completed = !task.completed;
+    const nowIso = new Date().toISOString();
+    const extra = metaRef.current.taskExtras[task.id];
     const updated = attachTaskExtra(
       {
         ...task,
         completed,
         column: completed ? "done" : "week",
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
         version: task.version + 1,
-        deviceId: session?.deviceId ?? task.deviceId,
+        deviceId: sessionRef.current?.deviceId ?? task.deviceId,
       },
-      meta.taskExtras[task.id],
+      extra,
     );
+
+    const nextOccurrence =
+      completed && updated.recurrence
+        ? createNextRecurringTask(updated, {
+            nextId: createId(),
+            nowIso,
+            fallbackToday: DEMO_TODAY,
+          })
+        : null;
+
     await taskRepository.save(updated);
-    setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-    await enqueueChange("task", updated);
+    if (nextOccurrence) {
+      await taskRepository.save(nextOccurrence);
+    }
+
+    const nextTaskExtras: Record<string, TaskExtra> = { ...beforeTaskExtras };
+    if (nextOccurrence) {
+      nextTaskExtras[nextOccurrence.id] = {
+        subtasks: nextOccurrence.subtasks ?? [],
+        blockedByIds: [],
+        startDate: nextOccurrence.startDate ?? null,
+        estimateHours: nextOccurrence.estimateHours ?? null,
+        isMilestone: Boolean(nextOccurrence.isMilestone),
+        recurrence: nextOccurrence.recurrence ?? null,
+        comments: [],
+        sourceNoteId: nextOccurrence.sourceNoteId ?? null,
+        summary: nextOccurrence.summary ?? "",
+      };
+    }
+
+    const nextTasks = nextOccurrence
+      ? [nextOccurrence, ...beforeTasks.map((item) => (item.id === updated.id ? updated : item))]
+      : beforeTasks.map((item) => (item.id === updated.id ? updated : item));
+
+    setTasks(nextTasks);
+    tasksRef.current = nextTasks;
+    if (nextOccurrence) {
+      updateMeta((prev) => ({ ...prev, taskExtras: nextTaskExtras }));
+    }
+
+    await enqueueChange("task", updated, { triggerSync: false });
+    if (nextOccurrence) {
+      await enqueueChange("task", nextOccurrence, { triggerSync: false });
+    }
+    void synchronize();
+
+    const label = nextOccurrence
+      ? `已完成周期任务并生成下期（${nextOccurrence.dueDate ?? nextOccurrence.startDate ?? ""}）`
+      : completed
+        ? `已完成「${task.title.slice(0, 14)}」`
+        : `已重启「${task.title.slice(0, 14)}」`;
+
+    pushUndoHistory({
+      label,
+      beforeTasks,
+      beforeTaskExtras,
+      afterTasks: cloneTasks(nextTasks),
+      afterTaskExtras: cloneTaskExtras(nextTaskExtras),
+    });
   }
 
   async function updateTask(task: Task, extraPatch?: Partial<TaskExtra>) {
@@ -685,6 +917,10 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       subtasks: task.subtasks ?? [],
       blockedByIds: task.blockedByIds ?? [],
       startDate: task.startDate ?? null,
+      estimateHours: task.estimateHours ?? null,
+      isMilestone: Boolean(task.isMilestone),
+      recurrence: task.recurrence ?? null,
+      comments: task.comments ?? [],
       sourceNoteId: task.sourceNoteId ?? null,
       summary: task.summary ?? "",
     };
@@ -715,7 +951,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     beforeTaskId?: string | null,
     patch?: KanbanTaskPatch,
   ) {
-    const target = tasks.find((item) => item.id === taskId);
+    const beforeTasks = cloneTasks(tasksRef.current);
+    const beforeTaskExtras = cloneTaskExtras(metaRef.current.taskExtras);
+    const target = beforeTasks.find((item) => item.id === taskId);
     if (!target) return;
     const updated = attachTaskExtra(
       {
@@ -727,23 +965,301 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         completed: column === "done",
         updatedAt: new Date().toISOString(),
         version: target.version + 1,
-        deviceId: session?.deviceId ?? target.deviceId,
+        deviceId: sessionRef.current?.deviceId ?? target.deviceId,
       },
-      meta.taskExtras[target.id],
+      beforeTaskExtras[target.id],
     );
     await taskRepository.save(updated);
-    setTasks((prev) => {
-      const rest = prev.filter((item) => item.id !== taskId);
-      if (beforeTaskId) {
-        const idx = rest.findIndex((item) => item.id === beforeTaskId);
-        if (idx >= 0) {
-          rest.splice(idx, 0, updated);
-          return rest;
-        }
+    const rest = beforeTasks.filter((item) => item.id !== taskId);
+    let nextTasks: Task[];
+    if (beforeTaskId) {
+      const idx = rest.findIndex((item) => item.id === beforeTaskId);
+      if (idx >= 0) {
+        rest.splice(idx, 0, updated);
+        nextTasks = rest;
+      } else {
+        nextTasks = [updated, ...rest];
       }
-      return [updated, ...rest];
-    });
+    } else {
+      nextTasks = [updated, ...rest];
+    }
+    setTasks(nextTasks);
+    tasksRef.current = nextTasks;
     await enqueueChange("task", updated);
+    pushUndoHistory({
+      label: `已移动「${target.title.slice(0, 12)}」`,
+      beforeTasks,
+      beforeTaskExtras,
+      afterTasks: cloneTasks(nextTasks),
+      afterTaskExtras: cloneTaskExtras(beforeTaskExtras),
+    });
+  }
+
+  async function rescheduleTask(
+    taskId: string,
+    nextStartDate: string | null,
+    nextDueDate: string | null,
+    patch?: { projectId?: string | null; assigneeId?: string },
+  ) {
+    const beforeTasks = cloneTasks(tasksRef.current);
+    const beforeTaskExtras = cloneTaskExtras(metaRef.current.taskExtras);
+    const target = beforeTasks.find((item) => item.id === taskId);
+    if (!target) return;
+    const currentExtra: TaskExtra = beforeTaskExtras[taskId] ?? {
+      subtasks: target.subtasks ?? [],
+      blockedByIds: target.blockedByIds ?? [],
+      startDate: target.startDate ?? null,
+      estimateHours: target.estimateHours ?? null,
+      isMilestone: Boolean(target.isMilestone),
+      recurrence: target.recurrence ?? null,
+      comments: target.comments ?? [],
+      sourceNoteId: target.sourceNoteId ?? null,
+      summary: target.summary ?? "",
+    };
+    const nextExtra: TaskExtra = { ...currentExtra, startDate: nextStartDate };
+    const updated = attachTaskExtra(
+      {
+        ...target,
+        startDate: nextStartDate,
+        dueDate: nextDueDate,
+        projectId: patch && "projectId" in patch ? (patch.projectId ?? null) : target.projectId,
+        assigneeId: patch?.assigneeId ?? target.assigneeId,
+        updatedAt: new Date().toISOString(),
+        version: target.version + 1,
+        deviceId: sessionRef.current?.deviceId ?? target.deviceId,
+      },
+      nextExtra,
+    );
+    await taskRepository.save(updated);
+    const nextTasks = beforeTasks.map((item) => (item.id === updated.id ? updated : item));
+    const nextExtras = { ...beforeTaskExtras, [taskId]: nextExtra };
+    setTasks(nextTasks);
+    tasksRef.current = nextTasks;
+    updateMeta((prev) => ({ ...prev, taskExtras: nextExtras }));
+    await enqueueChange("task", updated);
+    pushUndoHistory({
+      label: `已调整「${target.title.slice(0, 12)}」排期至 ${nextStartDate ?? nextDueDate ?? "未排期"}`,
+      beforeTasks,
+      beforeTaskExtras,
+      afterTasks: cloneTasks(nextTasks),
+      afterTaskExtras: cloneTaskExtras(nextExtras),
+    });
+  }
+
+  async function batchUpdateTasks(ids: string[], patch: BatchTaskPatch, label: string) {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const beforeTasks = cloneTasks(tasksRef.current);
+    const beforeTaskExtras = cloneTaskExtras(metaRef.current.taskExtras);
+    const nextExtras = cloneTaskExtras(beforeTaskExtras);
+    const nowIso = new Date().toISOString();
+
+    const nextTasks: Task[] = [];
+    for (const item of beforeTasks) {
+      if (!idSet.has(item.id)) {
+        nextTasks.push(item);
+        continue;
+      }
+      const existingExtra: TaskExtra = nextExtras[item.id] ?? {
+        subtasks: item.subtasks ?? [],
+        blockedByIds: item.blockedByIds ?? [],
+        startDate: item.startDate ?? null,
+        estimateHours: item.estimateHours ?? null,
+        isMilestone: Boolean(item.isMilestone),
+        recurrence: item.recurrence ?? null,
+        comments: item.comments ?? [],
+        sourceNoteId: item.sourceNoteId ?? null,
+        summary: item.summary ?? "",
+      };
+      const updatedExtra: TaskExtra =
+        "startDate" in patch ? { ...existingExtra, startDate: patch.startDate ?? null } : existingExtra;
+      nextExtras[item.id] = updatedExtra;
+
+      const updated = attachTaskExtra(
+        {
+          ...item,
+          assigneeId: patch.assigneeId ?? item.assigneeId,
+          projectId: "projectId" in patch ? (patch.projectId ?? null) : item.projectId,
+          priority: "priority" in patch ? (patch.priority ?? null) : item.priority,
+          column: patch.column ?? item.column,
+          completed: patch.column ? patch.column === "done" : item.completed,
+          dueDate: "dueDate" in patch ? (patch.dueDate ?? null) : item.dueDate,
+          startDate: "startDate" in patch ? (patch.startDate ?? null) : item.startDate,
+          updatedAt: nowIso,
+          version: item.version + 1,
+          deviceId: sessionRef.current?.deviceId ?? item.deviceId,
+        },
+        updatedExtra,
+      );
+      await taskRepository.save(updated);
+      await enqueueChange("task", updated, { triggerSync: false });
+      nextTasks.push(updated);
+    }
+
+    setTasks(nextTasks);
+    tasksRef.current = nextTasks;
+    updateMeta((prev) => ({ ...prev, taskExtras: nextExtras }));
+    void synchronize();
+    pushUndoHistory({
+      label: `${label}（${ids.length} 项）`,
+      beforeTasks,
+      beforeTaskExtras,
+      afterTasks: cloneTasks(nextTasks),
+      afterTaskExtras: cloneTaskExtras(nextExtras),
+    });
+  }
+
+  async function batchCompleteTasks(ids: string[]) {
+    await batchUpdateTasks(ids, { column: "done" }, "已批量完成任务");
+  }
+
+  async function batchDeleteTasks(ids: string[]) {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const beforeTasks = cloneTasks(tasksRef.current);
+    const beforeTaskExtras = cloneTaskExtras(metaRef.current.taskExtras);
+    const toDelete = beforeTasks.filter((item) => idSet.has(item.id));
+    for (const item of toDelete) {
+      await taskRepository.remove(item.id);
+      await enqueueChange("task", item, { operation: "delete", triggerSync: false });
+    }
+    const nextTasks = beforeTasks.filter((item) => !idSet.has(item.id));
+    setTasks(nextTasks);
+    tasksRef.current = nextTasks;
+    if (selection?.type === "task" && idSet.has(selection.id)) setSelection(null);
+    void synchronize();
+    pushUndoHistory({
+      label: `已批量删除 ${toDelete.length} 项任务`,
+      beforeTasks,
+      beforeTaskExtras,
+      afterTasks: cloneTasks(nextTasks),
+      afterTaskExtras: cloneTaskExtras(beforeTaskExtras),
+    });
+  }
+
+  async function instantiateTemplate(template: TaskTemplate) {
+    const beforeTasks = cloneTasks(tasksRef.current);
+    const beforeTaskExtras = cloneTaskExtras(metaRef.current.taskExtras);
+    const nextExtras = cloneTaskExtras(beforeTaskExtras);
+    const generatedIds = template.tasks.map(() => createId());
+    const nowIso = new Date().toISOString();
+    const createdTasks: Task[] = [];
+
+    for (let i = 0; i < template.tasks.length; i++) {
+      const item = template.tasks[i]!;
+      const taskId = generatedIds[i]!;
+      const startDate = shiftDateByDays(DEMO_TODAY, item.startOffsetDays);
+      const dueDate = shiftDateByDays(DEMO_TODAY, Math.max(item.startOffsetDays, item.dueOffsetDays));
+      const blockedByIds = (item.blockedByIndices ?? [])
+        .map((idx) => generatedIds[idx])
+        .filter((id): id is string => Boolean(id));
+      const subtasks = (item.subtasks ?? []).map((title, subIdx) => ({
+        id: `${taskId}-st-${subIdx + 1}`,
+        title,
+        done: false,
+      }));
+      const extra: TaskExtra = {
+        subtasks,
+        blockedByIds,
+        startDate,
+        estimateHours: item.estimateHours ?? null,
+        isMilestone: Boolean(item.isMilestone),
+        recurrence: item.recurrence ? { ...item.recurrence } : null,
+        comments: [],
+        sourceNoteId: null,
+        summary: item.summary ?? "",
+      };
+      const task: Task = attachTaskExtra(
+        {
+          id: taskId,
+          title: item.title,
+          projectId: item.projectId ?? selectedProjectFilter ?? null,
+          assigneeId: item.assigneeId ?? "me",
+          collaboratorIds: [],
+          priority: item.priority ?? null,
+          dueDate,
+          column: item.column ?? "week",
+          completed: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          version: 1,
+          deviceId: sessionRef.current?.deviceId ?? null,
+        },
+        extra,
+      );
+      await taskRepository.save(task);
+      await enqueueChange("task", task, { triggerSync: false });
+      nextExtras[taskId] = extra;
+      createdTasks.push(task);
+    }
+
+    const nextTasks = [...createdTasks, ...beforeTasks];
+    setTasks(nextTasks);
+    tasksRef.current = nextTasks;
+    updateMeta((prev) => ({ ...prev, taskExtras: nextExtras }));
+    void synchronize();
+    pushUndoHistory({
+      label: `已实例化模板「${template.name}」（${createdTasks.length} 条）`,
+      beforeTasks,
+      beforeTaskExtras,
+      afterTasks: cloneTasks(nextTasks),
+      afterTaskExtras: cloneTaskExtras(nextExtras),
+    });
+  }
+
+  function handleSaveAsTemplate(task: Task) {
+    const extra = metaRef.current.taskExtras[task.id];
+    const startDate = extra?.startDate ?? task.startDate ?? DEMO_TODAY;
+    const dueDate = task.dueDate ?? startDate;
+    const span = Math.max(0, diffDays(startDate, dueDate));
+    const newTemplate: TaskTemplate = {
+      id: `tpl-custom-${Date.now()}`,
+      name: `${task.title.slice(0, 18)} 模板`,
+      description: extra?.summary || `由任务「${task.title}」沉淀的自定义编排模板。`,
+      category: "自定义",
+      builtIn: false,
+      tasks: [
+        {
+          title: task.title,
+          projectId: task.projectId,
+          assigneeId: task.assigneeId,
+          priority: task.priority,
+          column: "week",
+          startOffsetDays: 0,
+          dueOffsetDays: span,
+          estimateHours: extra?.estimateHours ?? task.estimateHours ?? null,
+          isMilestone: Boolean(extra?.isMilestone ?? task.isMilestone),
+          recurrence: extra?.recurrence ?? task.recurrence ?? null,
+          subtasks: (extra?.subtasks ?? task.subtasks ?? []).map((st) => st.title),
+          summary: extra?.summary ?? task.summary ?? "",
+        },
+      ],
+    };
+    updateMeta((prev) => ({
+      ...prev,
+      templates: [...(prev.templates ?? []), newTemplate],
+    }));
+    showToast(`已存为模板「${newTemplate.name}」`);
+  }
+
+  function handleDeleteTemplate(templateId: string) {
+    updateMeta((prev) => ({
+      ...prev,
+      templates: (prev.templates ?? []).filter((tpl) => tpl.id !== templateId),
+    }));
+    showToast("已删除自定义模板");
+  }
+
+  function handleUpdateWipLimit(column: Exclude<TaskColumn, null>, limit: number | null) {
+    updateMeta((prev) => {
+      const nextLimits = { ...(prev.wipLimits ?? DEFAULT_WIP_LIMITS) };
+      if (limit === null) {
+        delete nextLimits[column];
+      } else {
+        nextLimits[column] = limit;
+      }
+      return { ...prev, wipLimits: nextLimits };
+    });
   }
 
   async function quickCreateColumnTask(title: string, column: Exclude<TaskColumn, null>, patch?: KanbanTaskPatch) {
@@ -763,7 +1279,17 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         deviceId: session?.deviceId ?? null,
       },
     );
-    const extra: TaskExtra = { subtasks: [], blockedByIds: [], startDate: DEMO_TODAY, sourceNoteId: null, summary: "" };
+    const extra: TaskExtra = {
+      subtasks: [],
+      blockedByIds: [],
+      startDate: DEMO_TODAY,
+      estimateHours: null,
+      isMilestone: false,
+      recurrence: null,
+      comments: [],
+      sourceNoteId: null,
+      summary: "",
+    };
     const task = attachTaskExtra(created, extra);
     await taskRepository.save(task);
     setTasks((prev) => [task, ...prev]);
@@ -778,10 +1304,21 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   }
 
   async function deleteTask(task: Task) {
+    const beforeTasks = cloneTasks(tasksRef.current);
+    const beforeTaskExtras = cloneTaskExtras(metaRef.current.taskExtras);
     await taskRepository.remove(task.id);
-    setTasks((prev) => prev.filter((item) => item.id !== task.id));
+    const nextTasks = beforeTasks.filter((item) => item.id !== task.id);
+    setTasks(nextTasks);
+    tasksRef.current = nextTasks;
     if (selection?.type === "task" && selection.id === task.id) setSelection(null);
     await enqueueChange("task", task, { operation: "delete" });
+    pushUndoHistory({
+      label: `已删除「${task.title.slice(0, 14)}」`,
+      beforeTasks,
+      beforeTaskExtras,
+      afterTasks: cloneTasks(nextTasks),
+      afterTaskExtras: cloneTaskExtras(beforeTaskExtras),
+    });
   }
 
   async function updateBill(bill: Bill, extraPatch?: Partial<BillExtra>) {
@@ -1103,9 +1640,13 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       return;
     }
     setPanelOpen(true);
-    if (next.type === "task") setView("tasks");
-    else if (next.type === "bill") setView("ledger");
-    else if (next.type === "note") setView("notes");
+    if (next.type === "task") {
+      if (view !== "tasks" && view !== "board" && view !== "schedule") setView("tasks");
+    } else if (next.type === "bill") {
+      setView("ledger");
+    } else if (next.type === "note") {
+      setView("notes");
+    }
     setSelection(next);
   }
 
@@ -1120,7 +1661,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     [bills, meta.billExtras],
   );
   const currentMember = meta.members[0] ?? DEFAULT_MEMBERS[0]!;
-  const isBoardWide = hostMode === "desktop-panel" && view === "board";
+  const isBoardWide = hostMode === "desktop-panel" && (view === "board" || view === "schedule");
 
   return (
     <div
@@ -1309,10 +1850,12 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                   projects={meta.projects}
                   members={meta.members}
                   filterTab={taskFilterTab}
+                  sortMode={taskSortMode}
                   onlyMine={onlyMine}
                   selectedProjectFilter={selectedProjectFilter}
                   selectedTaskId={selection?.type === "task" ? selection.id : null}
                   onFilterTabChange={setTaskFilterTab}
+                  onSortModeChange={setTaskSortMode}
                   onOnlyMineChange={setOnlyMine}
                   onClearProjectFilter={() => setSelectedProjectFilter(null)}
                   onToggleTask={(task) => void toggleTask(task)}
@@ -1321,6 +1864,10 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                       prev?.type === "task" && prev.id === taskId ? null : { type: "task", id: taskId },
                     )
                   }
+                  onBatchUpdateTasks={(ids, patch, label) => void batchUpdateTasks(ids, patch, label)}
+                  onBatchCompleteTasks={(ids) => void batchCompleteTasks(ids)}
+                  onBatchDeleteTasks={(ids) => void batchDeleteTasks(ids)}
+                  onOpenTemplates={() => setTemplatesOpen(true)}
                   onFocusCapture={() => captureInputRef.current?.focus()}
                 />
               ) : null}
@@ -1332,6 +1879,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                   taskExtras={meta.taskExtras}
                   projects={meta.projects}
                   members={meta.members}
+                  wipLimits={meta.wipLimits ?? DEFAULT_WIP_LIMITS}
                   selectedProjectFilter={selectedProjectFilter}
                   selectedTaskId={selection?.type === "task" ? selection.id : null}
                   onSelectTask={(taskId) =>
@@ -1343,6 +1891,28 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                     void moveTask(taskId, column, beforeTaskId, patch)
                   }
                   onQuickCreateTask={quickCreateColumnTask}
+                  onUpdateWipLimit={handleUpdateWipLimit}
+                  onOpenTemplates={() => setTemplatesOpen(true)}
+                />
+              ) : null}
+
+              {view === "schedule" ? (
+                <ScheduleView
+                  tasks={tasks}
+                  taskExtras={meta.taskExtras}
+                  projects={meta.projects}
+                  members={meta.members}
+                  selectedProjectFilter={selectedProjectFilter}
+                  selectedTaskId={selection?.type === "task" ? selection.id : null}
+                  onSelectTask={(taskId) =>
+                    setSelection((prev) =>
+                      prev?.type === "task" && prev.id === taskId ? null : { type: "task", id: taskId },
+                    )
+                  }
+                  onRescheduleTask={(taskId, nextStart, nextDue, patch) =>
+                    void rescheduleTask(taskId, nextStart, nextDue, patch)
+                  }
+                  onOpenTemplates={() => setTemplatesOpen(true)}
                 />
               ) : null}
 
@@ -1400,9 +1970,11 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                 billExtras={meta.billExtras}
                 projects={meta.projects}
                 members={meta.members}
+                currentMember={currentMember}
                 onClose={() => setSelection(null)}
                 onUpdateTask={(task, patch) => void updateTask(task, patch)}
                 onDeleteTask={(task) => void deleteTask(task)}
+                onSaveAsTemplate={handleSaveAsTemplate}
                 onUpdateBill={(bill, patch) => void updateBill(bill, patch)}
                 onDeleteBill={(bill) => void deleteBill(bill)}
                 onUpdateNote={(note) => void updateNote(note)}
@@ -1413,6 +1985,26 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               />
             ) : null}
           </div>
+
+          {undoToast ? (
+            <div className="ff-undo-toast" role="region" aria-label="撤销操作提示" aria-live="polite">
+              <span className="ff-flow-rule-inline" aria-hidden="true" />
+              <span className="ff-undo-toast-text">{undoToast}</span>
+              <button type="button" className="ff-undo-toast-btn" onClick={() => void handleUndo()}>
+                <Undo2 size={13} strokeWidth={1.5} />
+                <span>撤销</span>
+                <kbd className="ff-kbd">Ctrl+Z</kbd>
+              </button>
+              <button
+                type="button"
+                className="ff-icon-btn-xs"
+                aria-label="关闭撤销提示"
+                onClick={() => setUndoToast(null)}
+              >
+                <X size={12} strokeWidth={1.5} />
+              </button>
+            </div>
+          ) : null}
 
           <KeycapBar hostMode={hostMode} syncStatus={syncStatus} />
         </main>
@@ -1434,7 +2026,16 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         }}
         onToggleTheme={() => setThemePreference(theme === "light" ? "dark" : "light")}
         onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
+        onOpenTemplates={() => setTemplatesOpen(true)}
         onResetDemo={() => void handleResetDemo()}
+      />
+
+      <TemplatesModal
+        open={templatesOpen}
+        customTemplates={meta.templates ?? []}
+        onClose={() => setTemplatesOpen(false)}
+        onApplyTemplate={(template) => void instantiateTemplate(template)}
+        onDeleteTemplate={handleDeleteTemplate}
       />
     </div>
   );

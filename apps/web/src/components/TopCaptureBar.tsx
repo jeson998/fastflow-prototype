@@ -15,7 +15,7 @@ import {
 import type { FormEvent, MouseEvent, RefObject } from "react";
 import { startWindowDragging } from "../bridge/tauri";
 import type { HostMode, WorkspaceView } from "../types/workspace";
-import { formatSignedMoney } from "../utils/format";
+import { formatEstimateHours, formatRecurrenceLabel, formatSignedMoney } from "../utils/format";
 
 export type CaptureOverride = "auto" | "task" | "note" | "bill";
 
@@ -45,6 +45,7 @@ interface TopCaptureBarProps {
 const VIEW_TABS: readonly { id: WorkspaceView; label: string }[] = [
   { id: "tasks", label: "待办" },
   { id: "board", label: "看板" },
+  { id: "schedule", label: "排期" },
   { id: "notes", label: "闪念" },
   { id: "ledger", label: "账本" },
 ];
@@ -125,7 +126,7 @@ export function TopCaptureBar({
               aria-label="全局自然语言捕获"
               value={value}
               onChange={(event) => onChange(event.target.value)}
-              placeholder="捕获任务、闪念或账单（#项目 @成员 !高 ^日期）"
+              placeholder="捕获任务、闪念或账单（#项目 @成员 !高 ~2h 每周 分号拆多条）"
               autoComplete="off"
             />
             {value.trim() ? (
@@ -219,7 +220,7 @@ export function TopCaptureBar({
             {parsed?.kind === "command" ? (
               <span className="ff-runway-chip is-accent">命令 /{parsed.command}</span>
             ) : parsed?.kind === "mixed" && overrideKind === "auto" ? (
-              <span className="ff-runway-chip is-accent">拆分为 {parsed.components.length} 项记录</span>
+              <span className="ff-runway-chip is-accent">批量拆分为 {parsed.components.length} 条记录</span>
             ) : (
               <span className="ff-runway-route">
                 <span>识别为</span>
@@ -262,7 +263,20 @@ export function TopCaptureBar({
             {parsed?.projectQuery ? <span className="ff-runway-meta">#{parsed.projectQuery}</span> : null}
             {parsed?.assigneeQuery ? <span className="ff-runway-meta">@{parsed.assigneeQuery}</span> : null}
             {parsed?.priority ? <span className="ff-runway-meta">{PRIORITY_LABEL[parsed.priority]}</span> : null}
-            {parsed?.dueText ? <span className="ff-runway-meta ff-mono">{parsed.dueText}</span> : null}
+            {parsed?.startDateText && parsed?.dueText ? (
+              <span className="ff-runway-meta ff-mono">
+                {parsed.startDateText}~{parsed.dueText}
+              </span>
+            ) : parsed?.dueText ? (
+              <span className="ff-runway-meta ff-mono">{parsed.dueText}</span>
+            ) : null}
+            {formatEstimateHours(parsed?.estimateHours) ? (
+              <span className="ff-runway-meta ff-mono">~{formatEstimateHours(parsed?.estimateHours)}</span>
+            ) : null}
+            {formatRecurrenceLabel(parsed?.recurrence) ? (
+              <span className="ff-runway-meta">{formatRecurrenceLabel(parsed?.recurrence)}</span>
+            ) : null}
+            {parsed?.isMilestone ? <span className="ff-runway-meta is-accent">里程碑</span> : null}
             {error ? (
               <span className="ff-runway-error" role="alert">
                 {error}

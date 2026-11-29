@@ -26,7 +26,12 @@ import {
 } from "@fastflow/storage";
 import type { AuthSession, OutboxRepository, RemoteChangeApplier, SyncCursorStore } from "@fastflow/sync";
 import { DEFAULT_MEMBERS, DEFAULT_PROJECTS } from "../data/seed";
-import type { TeamMember, WorkspaceMetaStore, WorkspaceProject } from "../types/workspace";
+import {
+  DEFAULT_WIP_LIMITS,
+  type TeamMember,
+  type WorkspaceMetaStore,
+  type WorkspaceProject,
+} from "../types/workspace";
 import { invokeTauriRequired, isTauriRuntime, loadLegacyWorkspaceSnapshot } from "./tauri";
 
 const META_STORAGE_KEY = "fastflow.workspace.meta.v1";
@@ -95,6 +100,8 @@ function defaultMetaStore(): WorkspaceMetaStore {
     projects: DEFAULT_PROJECTS,
     taskExtras: {},
     billExtras: {},
+    wipLimits: { ...DEFAULT_WIP_LIMITS },
+    templates: [],
   };
 }
 
@@ -107,6 +114,8 @@ function normalizeMetaStore(parsed: Partial<WorkspaceMetaStore> | null | undefin
       projects: parsed.projects?.length ? parsed.projects : DEFAULT_PROJECTS,
       taskExtras: parsed.taskExtras ?? {},
       billExtras: parsed.billExtras ?? {},
+      wipLimits: parsed.wipLimits ? { ...parsed.wipLimits } : { ...DEFAULT_WIP_LIMITS },
+      templates: Array.isArray(parsed.templates) ? parsed.templates : [],
     };
   }
   return defaultMetaStore();

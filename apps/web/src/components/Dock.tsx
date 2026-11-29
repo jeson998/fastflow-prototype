@@ -1,5 +1,6 @@
 import type { ThemeMode } from "@fastflow/ui";
 import {
+  CalendarRange,
   CheckSquare,
   Columns3,
   Feather,
@@ -44,6 +45,7 @@ const NAV_ITEMS: { id: WorkspaceView; label: string; icon: typeof CheckSquare }[
   { id: "notes", label: "闪念", icon: Feather },
   { id: "tasks", label: "待办", icon: CheckSquare },
   { id: "board", label: "看板", icon: Columns3 },
+  { id: "schedule", label: "排期", icon: CalendarRange },
   { id: "ledger", label: "账本", icon: Wallet },
 ];
 

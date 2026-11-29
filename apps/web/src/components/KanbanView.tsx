@@ -1,10 +1,20 @@
 import type { Bill, Task, TaskColumn, TaskPriority } from "@fastflow/domain";
-import { ChevronDown, ChevronLeft, ChevronRight, Link2, ListChecks, Plus } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  LayoutTemplate,
+  Link2,
+  ListChecks,
+  Minus,
+  Plus,
+  Repeat,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import type { DragEvent, FormEvent } from "react";
 import { BOARD_COLUMNS } from "../types/workspace";
-import type { TaskExtra, TeamMember, WorkspaceProject } from "../types/workspace";
-import { DEMO_MONTH, formatDueBadge, formatMoney } from "../utils/format";
+import type { TaskExtra, TeamMember, WipLimits, WorkspaceProject } from "../types/workspace";
+import { DEMO_MONTH, formatDueBadge, formatEstimateHours, formatMoney } from "../utils/format";
 
 export type SwimlaneMode = "project" | "member" | "priority" | "flat";
 
@@ -20,6 +30,7 @@ interface KanbanViewProps {
   taskExtras: Record<string, TaskExtra>;
   projects: WorkspaceProject[];
   members: TeamMember[];
+  wipLimits: WipLimits;
   selectedProjectFilter: string | null;
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
@@ -30,6 +41,8 @@ interface KanbanViewProps {
     patch?: KanbanTaskPatch,
   ) => void;
   onQuickCreateTask: (title: string, column: Exclude<TaskColumn, null>, patch?: KanbanTaskPatch) => Promise<void>;
+  onUpdateWipLimit: (column: Exclude<TaskColumn, null>, limit: number | null) => void;
+  onOpenTemplates: () => void;
 }
 
 interface DropIndicator {
@@ -61,7 +74,6 @@ const VALID_COLUMNS = new Set<string>(["backlog", "week", "doing", "review", "do
 function resolveTaskColumn(task: Task): Exclude<TaskColumn, null> {
   if (task.completed || task.column === "done") return "done";
   if (task.column && VALID_COLUMNS.has(task.column)) return task.column;
-  // Fallback so legacy or null-column tasks are always visible on the board
   return "week";
 }
 
@@ -71,16 +83,20 @@ export function KanbanView({
   taskExtras,
   projects,
   members,
+  wipLimits,
   selectedProjectFilter,
   selectedTaskId,
   onSelectTask,
   onMoveTask,
   onQuickCreateTask,
+  onUpdateWipLimit,
+  onOpenTemplates,
 }: KanbanViewProps) {
   const [swimlaneMode, setSwimlaneMode] = useState<SwimlaneMode>("project");
   const [backlogOpen, setBacklogOpen] = useState(false);
   const [memberFilter, setMemberFilter] = useState<string>("all");
   const [collapsedLanes, setCollapsedLanes] = useState<Record<string, boolean>>({});
+  const [editingWipCol, setEditingWipCol] = useState<Exclude<TaskColumn, null> | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropIndicator | null>(null);
   const [addingTarget, setAddingTarget] = useState<{
@@ -261,20 +277,96 @@ export function KanbanView({
     setAddingTarget(null);
   }
 
+  function renderWipControl(columnId: Exclude<TaskColumn, null>, colLabel: string, count: number) {
+    const limit = wipLimits[columnId];
+    const hasLimit = typeof limit === "number" && limit > 0;
+    const exceeded = hasLimit && count > limit;
+    const isEditing = editingWipCol === columnId;
+
+    return (
+      <div className="ff-wip-anchor">
+        <button
+          type="button"
+          className={`ff-wip-badge ff-mono ${exceeded ? "is-exceeded" : ""}`}
+          aria-label={`调整 ${colLabel} WIP 上限`}
+          title={hasLimit ? `在制品上限 ${limit}（点击调整）` : "点击设置 WIP 上限"}
+          onClick={() => setEditingWipCol(isEditing ? null : columnId)}
+        >
+          {exceeded ? `超限 ${count}/${limit}` : hasLimit ? `${count}/${limit}` : `${count}`}
+        </button>
+
+        {isEditing ? (
+          <div className="ff-wip-popover" role="dialog" aria-label={`设置${colLabel}在制品上限`}>
+            <span className="ff-wip-popover-label">WIP 上限</span>
+            <div className="ff-wip-stepper">
+              <button
+                type="button"
+                className="ff-icon-btn-xs"
+                aria-label={`减少${colLabel}WIP上限`}
+                onClick={() => onUpdateWipLimit(columnId, Math.max(1, (limit ?? 3) - 1))}
+              >
+                <Minus size={12} strokeWidth={1.5} />
+              </button>
+              <span className="ff-wip-value ff-mono">{hasLimit ? limit : "不限"}</span>
+              <button
+                type="button"
+                className="ff-icon-btn-xs"
+                aria-label={`增加${colLabel}WIP上限`}
+                onClick={() => onUpdateWipLimit(columnId, (limit ?? 0) + 1)}
+              >
+                <Plus size={12} strokeWidth={1.5} />
+              </button>
+            </div>
+            <div className="ff-wip-popover-foot">
+              {hasLimit ? (
+                <button
+                  type="button"
+                  className="ff-text-link"
+                  onClick={() => {
+                    onUpdateWipLimit(columnId, null);
+                    setEditingWipCol(null);
+                  }}
+                >
+                  取消上限
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="ff-text-link"
+                  onClick={() => onUpdateWipLimit(columnId, columnId === "doing" ? 4 : 3)}
+                >
+                  启用上限
+                </button>
+              )}
+              <button type="button" className="ff-text-link" onClick={() => setEditingWipCol(null)}>
+                完成
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
   function renderCard(task: Task, laneId: string, column: Exclude<TaskColumn, null>, patch?: KanbanTaskPatch) {
     const extra = taskExtras[task.id];
     const project = task.projectId ? projectMap.get(task.projectId) : null;
     const member = memberMap.get(task.assigneeId) ?? members[0];
-    const subtasks = extra?.subtasks ?? [];
+    const subtasks = extra?.subtasks ?? task.subtasks ?? [];
     const doneCount = subtasks.filter((item) => item.done).length;
-    const blockerCount = (extra?.blockedByIds ?? []).filter((id) => {
+    const blockedByIds = extra?.blockedByIds ?? task.blockedByIds ?? [];
+    const blockerCount = blockedByIds.filter((id) => {
       const blocker = taskMap.get(id);
       return blocker && !blocker.completed;
     }).length;
+    const estimateLabel = formatEstimateHours(extra?.estimateHours ?? task.estimateHours);
+    const isMilestone = Boolean(extra?.isMilestone ?? task.isMilestone);
+    const hasRecurrence = Boolean(extra?.recurrence ?? task.recurrence);
     const due = formatDueBadge(task.dueDate);
     const isSelected = selectedTaskId === task.id;
     const showLineAbove =
       dropTarget?.laneId === laneId && dropTarget.column === column && dropTarget.beforeTaskId === task.id;
+    const hasMeta = subtasks.length > 0 || blockerCount > 0 || Boolean(due) || Boolean(estimateLabel) || hasRecurrence;
 
     return (
       <div
@@ -292,9 +384,12 @@ export function KanbanView({
           onDragEnd={handleDragEnd}
           onClick={() => onSelectTask(task.id)}
         >
-          <p className="ff-board-card-title">{task.title}</p>
+          <p className="ff-board-card-title">
+            {isMilestone ? <span className="ff-milestone-diamond is-inline" title="里程碑" aria-hidden="true" /> : null}
+            <span>{task.title}</span>
+          </p>
 
-          {subtasks.length > 0 || blockerCount > 0 || due ? (
+          {hasMeta ? (
             <div className="ff-board-card-meta">
               {subtasks.length > 0 ? (
                 <span className="ff-board-meta-item ff-mono">
@@ -305,11 +400,17 @@ export function KanbanView({
                 </span>
               ) : null}
               {blockerCount > 0 ? (
-                <span className="ff-board-meta-item is-warning ff-mono">
+                <span className="ff-board-meta-item is-warning ff-mono" title={`被 ${blockerCount} 项前置任务阻塞`}>
                   <Link2 size={13} strokeWidth={1.5} />
                   <span>{blockerCount}</span>
                 </span>
               ) : null}
+              {hasRecurrence ? (
+                <span className="ff-board-meta-item" title="周期重复任务">
+                  <Repeat size={13} strokeWidth={1.5} />
+                </span>
+              ) : null}
+              {estimateLabel ? <span className="ff-board-meta-item ff-mono">{estimateLabel}</span> : null}
               {due ? (
                 <span className={`ff-board-meta-item ff-mono ${due.overdue && !task.completed ? "is-overdue" : ""}`}>
                   {due.text}
@@ -378,6 +479,11 @@ export function KanbanView({
               </button>
             ))}
           </div>
+
+          <button type="button" className="ff-filter-chip" onClick={onOpenTemplates}>
+            <LayoutTemplate size={14} strokeWidth={1.5} />
+            <span>模板库</span>
+          </button>
         </div>
       </div>
 
@@ -469,7 +575,7 @@ export function KanbanView({
                   <div className="ff-column-head">
                     <div className="ff-column-title-group">
                       <h3>{column.label}</h3>
-                      <span className="ff-column-count ff-mono">{colTasks.length}</span>
+                      {renderWipControl(column.id, column.label, colTasks.length)}
                     </div>
                     <button
                       type="button"
@@ -520,9 +626,9 @@ export function KanbanView({
           <div className="ff-swimlane-board" aria-label="多维信息泳道看板">
             <div className="ff-swimlane-col-headers">
               {BOARD_COLUMNS.map((column) => (
-                <div key={column.id} className="ff-swimlane-col-header">
+                <div key={column.id} data-col-header={column.id} className="ff-swimlane-col-header">
                   <h3>{column.label}</h3>
-                  <span className="ff-column-count ff-mono">{tasksInColumn(column.id).length}</span>
+                  {renderWipControl(column.id, column.label, tasksInColumn(column.id).length)}
                 </div>
               ))}
             </div>

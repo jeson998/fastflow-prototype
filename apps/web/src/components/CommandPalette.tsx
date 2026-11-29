@@ -1,6 +1,19 @@
 import type { Bill, Note, Task } from "@fastflow/domain";
 import type { ThemeMode } from "@fastflow/ui";
-import { CheckSquare, Columns3, Feather, Folder, Maximize2, Moon, RotateCcw, Search, Sun, Wallet } from "lucide-react";
+import {
+  CalendarRange,
+  CheckSquare,
+  Columns3,
+  Feather,
+  Folder,
+  LayoutTemplate,
+  Maximize2,
+  Moon,
+  RotateCcw,
+  Search,
+  Sun,
+  Wallet,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { HostMode, InspectorSelection, WorkspaceProject, WorkspaceView } from "../types/workspace";
 import { formatSignedMoney } from "../utils/format";
@@ -17,6 +30,7 @@ interface CommandPaletteProps {
   onNavigate: (view: WorkspaceView, selection?: InspectorSelection) => void;
   onToggleTheme: () => void;
   onToggleHost: () => void;
+  onOpenTemplates: () => void;
   onResetDemo: () => void;
 }
 
@@ -41,6 +55,7 @@ export function CommandPalette({
   onNavigate,
   onToggleTheme,
   onToggleHost,
+  onOpenTemplates,
   onResetDemo,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
@@ -75,6 +90,22 @@ export function CommandPalette({
         meta: "Kanban",
         icon: Columns3,
         action: () => onNavigate("board"),
+      },
+      {
+        id: "cmd-schedule",
+        group: "视图与指令",
+        title: "前往周排期与团队负载时间轴",
+        meta: "Schedule",
+        icon: CalendarRange,
+        action: () => onNavigate("schedule"),
+      },
+      {
+        id: "cmd-templates",
+        group: "视图与指令",
+        title: "打开任务编排模板库",
+        meta: "Templates",
+        icon: LayoutTemplate,
+        action: () => onOpenTemplates(),
       },
       {
         id: "cmd-ledger",
@@ -120,7 +151,7 @@ export function CommandPalette({
 
     const matchedCommands = q
       ? commands.filter((item) => `${item.title} ${item.meta}`.toLowerCase().includes(q))
-      : commands.slice(0, 6);
+      : commands.slice(0, 7);
     list.push(...matchedCommands);
 
     const matchedTasks = tasks
@@ -177,7 +208,20 @@ export function CommandPalette({
     }
 
     return list;
-  }, [bills, hostMode, notes, onNavigate, onResetDemo, onToggleHost, onToggleTheme, projects, query, tasks, theme]);
+  }, [
+    bills,
+    hostMode,
+    notes,
+    onNavigate,
+    onOpenTemplates,
+    onResetDemo,
+    onToggleHost,
+    onToggleTheme,
+    projects,
+    query,
+    tasks,
+    theme,
+  ]);
 
   if (!open) return null;
 

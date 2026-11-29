@@ -1,4 +1,5 @@
-import type { BillDirection } from "@fastflow/domain";
+import type { BillDirection, TaskRecurrence } from "@fastflow/domain";
+import { shiftDateByDays } from "@fastflow/domain";
 
 export const DEMO_TODAY = "2026-11-28";
 export const DEMO_MONTH = "2026-11";
@@ -67,4 +68,54 @@ export function resolveDueTextToDate(dueText: string | null): string | null {
     return `${ymd[1]}-${String(ymd[2]).padStart(2, "0")}-${String(ymd[3]).padStart(2, "0")}`;
   }
   return DEMO_TODAY;
+}
+
+const WEEKDAY_CN = ["日", "一", "二", "三", "四", "五", "六"] as const;
+
+export function getDateRangeDays(
+  startYmd: string,
+  count: number,
+): { ymd: string; day: number; month: number; weekday: string; isWeekend: boolean }[] {
+  const result: { ymd: string; day: number; month: number; weekday: string; isWeekend: boolean }[] = [];
+  for (let i = 0; i < count; i++) {
+    const ymd = shiftDateByDays(startYmd, i);
+    const [y, m, d] = ymd.split("-").map(Number);
+    const date = new Date(Date.UTC(y || 2026, (m || 11) - 1, d || 1));
+    const dow = date.getUTCDay();
+    result.push({
+      ymd,
+      month: m || 11,
+      day: d || 1,
+      weekday: WEEKDAY_CN[dow] ?? "",
+      isWeekend: dow === 0 || dow === 6,
+    });
+  }
+  return result;
+}
+
+export function diffDays(startYmd: string, endYmd: string): number {
+  const [y1, m1, d1] = startYmd.split("-").map(Number);
+  const [y2, m2, d2] = endYmd.split("-").map(Number);
+  const t1 = Date.UTC(y1 || 2026, (m1 || 11) - 1, d1 || 1);
+  const t2 = Date.UTC(y2 || 2026, (m2 || 11) - 1, d2 || 1);
+  return Math.round((t2 - t1) / 86_400_000);
+}
+
+export function formatRecurrenceLabel(recurrence: TaskRecurrence | null | undefined): string | null {
+  if (!recurrence) return null;
+  if (recurrence.frequency === "daily") return "每天";
+  if (recurrence.frequency === "weekly") return "每周";
+  return "每月";
+}
+
+export function formatEstimateHours(hours: number | null | undefined): string | null {
+  if (typeof hours !== "number" || !Number.isFinite(hours) || hours <= 0) return null;
+  return Number.isInteger(hours) ? `${hours}h` : `${hours}h`;
+}
+
+export function formatCommentTime(iso: string): string {
+  if (!iso) return "";
+  const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (match) return `${match[2]}-${match[3]} ${match[4]}:${match[5]}`;
+  return iso.slice(0, 16).replace("T", " ");
 }
