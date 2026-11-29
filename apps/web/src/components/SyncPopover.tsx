@@ -1,11 +1,20 @@
-import type { AuthSession } from "@fastflow/sync";
-import { Cloud, Download, LogOut, RefreshCw, RotateCcw, Upload, X } from "lucide-react";
+import type { AuthSession, WorkspaceSummary } from "@fastflow/sync";
+import { Cloud, Download, Link2, LogOut, RefreshCw, RotateCcw, Upload, UserPlus, X } from "lucide-react";
 import type { FormEvent, RefObject } from "react";
+import type { SyncIndicatorState } from "../bridge/tauri";
 
 interface SyncPopoverProps {
   open: boolean;
   session: AuthSession | null;
+  syncState: SyncIndicatorState;
   syncStatus: string;
+  storageBackend: "sqlite" | "indexeddb";
+  apiUrl: string;
+  connectionCheckStatus: string;
+  connectionChecking: boolean;
+  workspaces: WorkspaceSummary[];
+  inviteEmail: string;
+  inviteStatus: string;
   authEmail: string;
   authPassword: string;
   displayName: string;
@@ -13,6 +22,11 @@ interface SyncPopoverProps {
   authError: string;
   fileInputRef: RefObject<HTMLInputElement | null>;
   onClose: () => void;
+  onApiUrlChange: (value: string) => void;
+  onTestConnection: () => void;
+  onSwitchWorkspace: (workspaceId: string) => void;
+  onInviteEmailChange: (value: string) => void;
+  onInviteMember: (event: FormEvent<HTMLFormElement>) => void;
   onAuthEmailChange: (value: string) => void;
   onAuthPasswordChange: (value: string) => void;
   onDisplayNameChange: (value: string) => void;
@@ -29,7 +43,15 @@ interface SyncPopoverProps {
 export function SyncPopover({
   open,
   session,
+  syncState,
   syncStatus,
+  storageBackend,
+  apiUrl,
+  connectionCheckStatus,
+  connectionChecking,
+  workspaces,
+  inviteEmail,
+  inviteStatus,
   authEmail,
   authPassword,
   displayName,
@@ -37,6 +59,11 @@ export function SyncPopover({
   authError,
   fileInputRef,
   onClose,
+  onApiUrlChange,
+  onTestConnection,
+  onSwitchWorkspace,
+  onInviteEmailChange,
+  onInviteMember,
   onAuthEmailChange,
   onAuthPasswordChange,
   onDisplayNameChange,
@@ -57,28 +84,102 @@ export function SyncPopover({
         <div className="ff-popover-head">
           <div className="ff-popover-title-row">
             <Cloud size={16} strokeWidth={1.5} />
-            <h2>账号与本地存储</h2>
+            <h2>团队云同步与本地存储</h2>
           </div>
           <button type="button" className="ff-icon-btn-sm" onClick={onClose} aria-label="关闭同步面板">
             <X size={16} strokeWidth={1.5} />
           </button>
         </div>
 
-        <div className="ff-sync-summary">
-          <span className="ff-sync-user">{session ? session.user.displayName : "本地工作区（未登录）"}</span>
+        <div className="ff-sync-summary" data-sync={syncState}>
+          <div className="ff-sync-summary-head">
+            <span className="ff-sync-user">{session ? session.user.displayName : "本地工作区（未登录）"}</span>
+            <span className="ff-sync-badge ff-mono">{storageBackend === "sqlite" ? "SQLite" : "IndexedDB"}</span>
+          </div>
           <span className="ff-sync-sub">{syncStatus}</span>
         </div>
 
+        <div className="ff-popover-section">
+          <span className="ff-popover-section-label">同步服务地址</span>
+          <div className="ff-sync-endpoint-row">
+            <input
+              className="ff-field-input ff-mono"
+              aria-label="同步服务地址"
+              type="url"
+              value={apiUrl}
+              onChange={(event) => onApiUrlChange(event.target.value)}
+              placeholder="http://127.0.0.1:8787"
+            />
+            <button
+              type="button"
+              className="ff-btn-secondary ff-sync-test-btn"
+              disabled={connectionChecking}
+              onClick={onTestConnection}
+            >
+              <Link2 size={14} strokeWidth={1.5} />
+              <span>{connectionChecking ? "检测中" : "测试连接"}</span>
+            </button>
+          </div>
+          {connectionCheckStatus ? <span className="ff-sync-sub">{connectionCheckStatus}</span> : null}
+        </div>
+
         {session ? (
-          <div className="ff-sync-btn-row">
-            <button type="button" className="ff-btn-primary" onClick={onSyncNow}>
-              <RefreshCw size={16} strokeWidth={1.5} />
-              <span>立即同步</span>
-            </button>
-            <button type="button" className="ff-btn-secondary" onClick={onLogout}>
-              <LogOut size={16} strokeWidth={1.5} />
-              <span>退出登录</span>
-            </button>
+          <div className="ff-popover-section">
+            {workspaces.length > 0 ? (
+              <div className="ff-sync-workspaces" role="group" aria-label="切换团队工作区">
+                <span className="ff-popover-section-label">所属工作区</span>
+                <div className="ff-sync-workspace-list">
+                  {workspaces.map((ws) => {
+                    const active = ws.id === session.workspaceId;
+                    return (
+                      <button
+                        key={ws.id}
+                        type="button"
+                        className={`ff-sync-ws-item ${active ? "is-active" : ""}`}
+                        onClick={() => onSwitchWorkspace(ws.id)}
+                        aria-pressed={active}
+                      >
+                        <span className="ff-sync-ws-name">{ws.name}</span>
+                        <span className="ff-sync-ws-role ff-mono">{ws.role}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            <form className="ff-sync-endpoint-row" onSubmit={onInviteMember}>
+              <input
+                className="ff-field-input"
+                aria-label="邀请成员邮箱"
+                type="email"
+                value={inviteEmail}
+                onChange={(event) => onInviteEmailChange(event.target.value)}
+                placeholder="成员邮箱加入当前工作区"
+              />
+              <button type="submit" className="ff-btn-secondary ff-sync-test-btn">
+                <UserPlus size={14} strokeWidth={1.5} />
+                <span>共享</span>
+              </button>
+            </form>
+            {inviteStatus ? <span className="ff-sync-sub">{inviteStatus}</span> : null}
+
+            {authError ? (
+              <p className="ff-field-error" role="alert">
+                {authError}
+              </p>
+            ) : null}
+
+            <div className="ff-sync-btn-row">
+              <button type="button" className="ff-btn-primary" onClick={onSyncNow} disabled={syncState === "syncing"}>
+                <RefreshCw size={16} strokeWidth={1.5} />
+                <span>{syncState === "syncing" ? "同步中…" : "立即同步"}</span>
+              </button>
+              <button type="button" className="ff-btn-secondary" onClick={onLogout}>
+                <LogOut size={16} strokeWidth={1.5} />
+                <span>退出登录</span>
+              </button>
+            </div>
           </div>
         ) : (
           <form className="ff-sync-form" onSubmit={(event) => onAuthenticate(event, "login")}>

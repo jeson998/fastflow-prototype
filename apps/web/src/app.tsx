@@ -1,22 +1,18 @@
 import { parseCapture, type CaptureResult } from "@fastflow/ai";
 import { createBill, createNote, createTask } from "@fastflow/application";
 import type { Bill, Note, Task, TaskColumn } from "@fastflow/domain";
+import { exportWorkspace, importWorkspace } from "@fastflow/storage";
 import {
-  IndexedDbBillRepository,
-  IndexedDbNoteRepository,
-  IndexedDbOutboxRepository,
-  IndexedDbRemoteChangeApplier,
-  IndexedDbSessionStore,
-  IndexedDbSyncCursorStore,
-  IndexedDbTaskRepository,
-  exportWorkspace,
-  importWorkspace,
-  initializeIndexedDbStorage,
-} from "@fastflow/storage";
-import { FastFlowApiClient, syncWorkspace, type AuthSession, type SyncEntityType } from "@fastflow/sync";
+  FastFlowApiClient,
+  syncWorkspace,
+  type AuthSession,
+  type SyncEntityType,
+  type WorkspaceSummary,
+} from "@fastflow/sync";
 import type { ThemeMode } from "@fastflow/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { createWorkspaceStorage, DEFAULT_API_URL, readLocalApiUrl, readLocalMetaStore } from "./bridge/storage";
 import {
   detectDesktopWindowRole,
   getPanelState,
@@ -28,6 +24,7 @@ import {
   panelSetSizeGroup,
   panelSyncState,
   panelTogglePin,
+  type SyncIndicatorState,
   type ThemePreference,
 } from "./bridge/tauri";
 import { CommandPalette } from "./components/CommandPalette";
@@ -42,7 +39,7 @@ import { SyncPopover } from "./components/SyncPopover";
 import { TopCaptureBar, type CaptureOverride } from "./components/TopCaptureBar";
 import { TasksView } from "./components/TasksView";
 import { WindowResizeHandles } from "./components/WindowResizeHandles";
-import { createDemoWorkspaceSeed, DEFAULT_MEMBERS, DEFAULT_PROJECTS } from "./data/seed";
+import { createDemoWorkspaceSeed, DEFAULT_MEMBERS } from "./data/seed";
 import type {
   BillExtra,
   HostMode,
@@ -57,16 +54,6 @@ import type {
 } from "./types/workspace";
 import { DEMO_MONTH, DEMO_TODAY, resolveDueTextToDate } from "./utils/format";
 
-const taskRepository = new IndexedDbTaskRepository();
-const noteRepository = new IndexedDbNoteRepository();
-const billRepository = new IndexedDbBillRepository();
-const outboxRepository = new IndexedDbOutboxRepository();
-const sessionStore = new IndexedDbSessionStore();
-const cursorStore = new IndexedDbSyncCursorStore();
-const remoteChangeApplier = new IndexedDbRemoteChangeApplier();
-const apiUrl = import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8787";
-
-const META_STORAGE_KEY = "fastflow.workspace.meta.v1";
 const THEME_STORAGE_KEY = "fastflow.theme.v1";
 const HOST_STORAGE_KEY = "fastflow.host.v1";
 
@@ -91,41 +78,74 @@ function readInitialHost(): HostMode {
   return "desktop-panel";
 }
 
-function loadMetaStore(): WorkspaceMetaStore {
-  try {
-    const raw = window.localStorage.getItem(META_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<WorkspaceMetaStore>;
-      if (parsed && parsed.version === 1) {
-        return {
-          version: 1,
-          seeded: Boolean(parsed.seeded),
-          members: parsed.members?.length ? parsed.members : DEFAULT_MEMBERS,
-          projects: parsed.projects?.length ? parsed.projects : DEFAULT_PROJECTS,
-          taskExtras: parsed.taskExtras ?? {},
-          billExtras: parsed.billExtras ?? {},
-        };
-      }
-    }
-  } catch {
-    /* Fall back to default metadata store */
-  }
+function attachTaskExtra(task: Task, extra?: TaskExtra): Task {
+  if (!extra) return task;
   return {
-    version: 1,
-    seeded: false,
-    members: DEFAULT_MEMBERS,
-    projects: DEFAULT_PROJECTS,
-    taskExtras: {},
-    billExtras: {},
+    ...task,
+    subtasks: extra.subtasks,
+    blockedByIds: extra.blockedByIds,
+    startDate: extra.startDate,
+    sourceNoteId: extra.sourceNoteId,
+    summary: extra.summary,
   };
 }
 
-function saveMetaStore(meta: WorkspaceMetaStore): void {
-  try {
-    window.localStorage.setItem(META_STORAGE_KEY, JSON.stringify(meta));
-  } catch {
-    /* Storage quota ignore */
+function attachBillExtra(bill: Bill, extra?: BillExtra): Bill {
+  if (!extra) return bill;
+  return {
+    ...bill,
+    scope: extra.scope,
+    reimbursementStatus: extra.reimbursementStatus,
+    receiptNote: extra.receiptNote,
+    payerId: extra.payerId,
+  };
+}
+
+function reconcileMetaFromEntities(
+  base: WorkspaceMetaStore,
+  loadedTasks: Task[],
+  loadedBills: Bill[],
+): WorkspaceMetaStore {
+  const taskExtras: Record<string, TaskExtra> = { ...base.taskExtras };
+  const billExtras: Record<string, BillExtra> = { ...base.billExtras };
+
+  for (const task of loadedTasks) {
+    if (
+      task.subtasks !== undefined ||
+      task.blockedByIds !== undefined ||
+      task.startDate !== undefined ||
+      task.sourceNoteId !== undefined ||
+      task.summary !== undefined
+    ) {
+      const existing = taskExtras[task.id];
+      taskExtras[task.id] = {
+        subtasks: task.subtasks ?? existing?.subtasks ?? [],
+        blockedByIds: task.blockedByIds ?? existing?.blockedByIds ?? [],
+        startDate: task.startDate !== undefined ? task.startDate : (existing?.startDate ?? null),
+        sourceNoteId: task.sourceNoteId !== undefined ? task.sourceNoteId : (existing?.sourceNoteId ?? null),
+        summary: task.summary !== undefined ? task.summary : (existing?.summary ?? ""),
+      };
+    }
   }
+
+  for (const bill of loadedBills) {
+    if (
+      bill.scope !== undefined ||
+      bill.reimbursementStatus !== undefined ||
+      bill.receiptNote !== undefined ||
+      bill.payerId !== undefined
+    ) {
+      const existing = billExtras[bill.id];
+      billExtras[bill.id] = {
+        scope: bill.scope ?? existing?.scope ?? (bill.projectId ? "project" : "team"),
+        reimbursementStatus: bill.reimbursementStatus ?? existing?.reimbursementStatus ?? "none",
+        receiptNote: bill.receiptNote !== undefined ? bill.receiptNote : (existing?.receiptNote ?? ""),
+        payerId: bill.payerId ?? existing?.payerId ?? bill.ownerId,
+      };
+    }
+  }
+
+  return { ...base, taskExtras, billExtras };
 }
 
 export function App() {
@@ -137,6 +157,15 @@ export function App() {
 }
 
 function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
+  const storage = useMemo(() => createWorkspaceStorage(), []);
+  const taskRepository = storage.tasks;
+  const noteRepository = storage.notes;
+  const billRepository = storage.bills;
+  const outboxRepository = storage.outbox;
+  const sessionStore = storage.sessions;
+  const cursorStore = storage.cursors;
+  const remoteChangeApplier = storage.applier;
+
   const [themePreference, setThemePreference] = useState<ThemePreference>(readInitialThemePreference);
   const [systemTheme, setSystemTheme] = useState<ThemeMode>(getSystemTheme);
   const theme: ThemeMode = themePreference === "system" ? systemTheme : themePreference;
@@ -158,7 +187,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [bills, setBills] = useState<Bill[]>([]);
-  const [meta, setMeta] = useState<WorkspaceMetaStore>(loadMetaStore);
+  const [meta, setMeta] = useState<WorkspaceMetaStore>(readLocalMetaStore);
 
   const [selection, setSelection] = useState<InspectorSelection>(null);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -170,7 +199,14 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   const [captureToast, setCaptureToast] = useState("");
 
   const [session, setSession] = useState<AuthSession | null>(null);
+  const [syncState, setSyncState] = useState<SyncIndicatorState>("offline");
   const [syncStatus, setSyncStatus] = useState("本地工作区已就绪");
+  const [apiUrl, setApiUrl] = useState<string>(readLocalApiUrl);
+  const [connectionCheckStatus, setConnectionCheckStatus] = useState("");
+  const [connectionChecking, setConnectionChecking] = useState(false);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteStatus, setInviteStatus] = useState("");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -181,6 +217,13 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const lastSizeGroupRef = useRef<"workspace" | "kanban">("workspace");
+  const sessionRef = useRef<AuthSession | null>(null);
+  const apiUrlRef = useRef<string>(apiUrl);
+  const syncInFlightRef = useRef(false);
+  const syncQueuedRef = useRef(false);
+
+  sessionRef.current = session;
+  apiUrlRef.current = apiUrl;
 
   function showToast(message: string) {
     setCaptureToast(message);
@@ -191,45 +234,71 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   function updateMeta(updater: (prev: WorkspaceMetaStore) => WorkspaceMetaStore) {
     setMeta((prev) => {
       const next = updater(prev);
-      saveMetaStore(next);
+      void storage.saveMeta(next);
       return next;
     });
   }
 
+  async function refreshWorkspaces(activeSession: AuthSession, targetUrl = apiUrlRef.current) {
+    try {
+      const client = new FastFlowApiClient(targetUrl.trim() || DEFAULT_API_URL, () => activeSession.token);
+      const response = await client.listWorkspaces();
+      setWorkspaces(response.workspaces);
+    } catch {
+      /* Keep current workspace list offline */
+    }
+  }
+
   async function seedWorkspace() {
     const demo = createDemoWorkspaceSeed();
+    const enrichedTasks = demo.tasks.map((task) => attachTaskExtra(task, demo.meta.taskExtras[task.id]));
+    const enrichedBills = demo.bills.map((bill) => attachBillExtra(bill, demo.meta.billExtras[bill.id]));
     await Promise.all([
-      taskRepository.replaceAll(demo.tasks),
+      taskRepository.replaceAll(enrichedTasks),
       noteRepository.replaceAll(demo.notes),
-      billRepository.replaceAll(demo.bills),
+      billRepository.replaceAll(enrichedBills),
+      storage.saveMeta(demo.meta),
     ]);
-    saveMetaStore(demo.meta);
-    setTasks(demo.tasks);
+    setTasks(enrichedTasks);
     setNotes(demo.notes);
-    setBills(demo.bills);
+    setBills(enrichedBills);
     setMeta(demo.meta);
     setSelection(null);
   }
 
-  async function loadWorkspace() {
-    await initializeIndexedDbStorage();
-    const [loadedTasks, loadedNotes, loadedBills, storedSession] = await Promise.all([
+  async function loadWorkspace(options?: { preserveSyncStatus?: boolean }) {
+    await storage.initialize();
+    const [loadedTasks, loadedNotes, loadedBills, storedSession, loadedMeta, storedApiUrl] = await Promise.all([
       taskRepository.list(),
       noteRepository.list(),
       billRepository.list(),
       sessionStore.get(),
+      storage.loadMeta(),
+      storage.loadApiUrl(),
     ]);
-    const currentMeta = loadMetaStore();
-    if (loadedTasks.length === 0 && loadedNotes.length === 0 && loadedBills.length === 0 && !currentMeta.seeded) {
+    setApiUrl(storedApiUrl);
+    apiUrlRef.current = storedApiUrl;
+    if (loadedTasks.length === 0 && loadedNotes.length === 0 && loadedBills.length === 0 && !loadedMeta.seeded) {
       await seedWorkspace();
     } else {
+      const mergedMeta = reconcileMetaFromEntities(loadedMeta, loadedTasks, loadedBills);
       setTasks(loadedTasks);
       setNotes(loadedNotes);
       setBills(loadedBills);
-      setMeta(currentMeta);
+      setMeta(mergedMeta);
     }
     setSession(storedSession);
-    setSyncStatus(storedSession ? `已登录 ${storedSession.user.displayName}` : "本地工作区 · 自动保存");
+    sessionRef.current = storedSession;
+    if (!options?.preserveSyncStatus) {
+      const backendLabel = storage.backend === "sqlite" ? "SQLite" : "IndexedDB";
+      setSyncState(storedSession ? "synced" : "offline");
+      setSyncStatus(storedSession ? `已登录 ${storedSession.user.displayName}` : `本地 ${backendLabel} · 自动保存`);
+    }
+    if (storedSession) {
+      void refreshWorkspaces(storedSession, storedApiUrl);
+    } else {
+      setWorkspaces([]);
+    }
   }
 
   useEffect(() => {
@@ -317,8 +386,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       theme: themePreference === "system" ? "system" : theme,
       pinned,
       syncConnected: Boolean(session),
+      syncState,
     });
-  }, [isNativePanel, view, theme, themePreference, pinned, session]);
+  }, [isNativePanel, view, theme, themePreference, pinned, session, syncState]);
 
   useEffect(() => {
     if (!isNativePanel) return;
@@ -377,11 +447,21 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [captureText, commandOpen, hostMode, isNativePanel, panelOpen, selection, syncOpen]);
 
-  async function synchronize(activeSession = session) {
-    if (!activeSession) return;
+  async function synchronize(activeSession = sessionRef.current, targetUrl = apiUrlRef.current) {
+    if (!activeSession) {
+      setSyncState("offline");
+      return;
+    }
+    if (syncInFlightRef.current) {
+      syncQueuedRef.current = true;
+      return;
+    }
+    syncInFlightRef.current = true;
+    setSyncState("syncing");
     setSyncStatus("正在同步…");
+    setAuthError("");
     try {
-      const client = new FastFlowApiClient(apiUrl, () => activeSession.token);
+      const client = new FastFlowApiClient(targetUrl.trim() || DEFAULT_API_URL, () => activeSession.token);
       const result = await syncWorkspace(
         activeSession.workspaceId,
         outboxRepository,
@@ -389,27 +469,49 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         cursorStore,
         remoteChangeApplier,
       );
-      await loadWorkspace();
-      setSyncStatus(`已同步 · 上传 ${result.sent} / 下载 ${result.received}`);
+      await loadWorkspace({ preserveSyncStatus: true });
+      if (result.failed > 0) {
+        setSyncState("error");
+        setSyncStatus(`部分变更同步失败（失败 ${result.failed} 条，已本地保留）`);
+      } else {
+        setSyncState("synced");
+        setSyncStatus(`已同步 · 上传 ${result.sent} / 下载 ${result.received}`);
+      }
     } catch (reason) {
+      setSyncState("error");
       setSyncStatus("同步待重试（本地已保存）");
       setAuthError(reason instanceof Error ? reason.message : "同步失败");
+    } finally {
+      syncInFlightRef.current = false;
+      if (syncQueuedRef.current && sessionRef.current) {
+        syncQueuedRef.current = false;
+        void synchronize(sessionRef.current, apiUrlRef.current);
+      }
     }
   }
 
-  async function enqueueChange(entityType: SyncEntityType, entity: Task | Note | Bill) {
-    if (!session) return;
+  async function enqueueChange(
+    entityType: SyncEntityType,
+    entity: Task | Note | Bill,
+    options?: { operation?: "upsert" | "delete"; triggerSync?: boolean },
+  ) {
+    const activeSession = sessionRef.current;
+    if (!activeSession) return;
+    const operation = options?.operation ?? "upsert";
     await outboxRepository.enqueue({
       id: createId(),
-      workspaceId: session.workspaceId,
-      deviceId: session.deviceId,
+      workspaceId: activeSession.workspaceId,
+      deviceId: activeSession.deviceId,
       entityType,
       entityId: entity.id,
-      operation: "upsert",
-      version: entity.version,
-      payload: entity,
+      operation,
+      version: operation === "delete" ? entity.version + 1 : entity.version,
+      payload: operation === "delete" ? null : entity,
       occurredAt: new Date().toISOString(),
     });
+    if (options?.triggerSync !== false) {
+      void synchronize(activeSession, apiUrlRef.current);
+    }
   }
 
   function resolveProjectId(query: string | null): string | null {
@@ -466,7 +568,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
       if (targetKind === "task") {
         const dueDate = resolveDueTextToDate(item.dueText);
-        const task = await createTask(
+        const created = await createTask(
           {
             title: item.title || trimmed,
             projectId,
@@ -477,15 +579,24 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
           },
           { taskRepository, ...common },
         );
+        const extra: TaskExtra = {
+          subtasks: [],
+          blockedByIds: [],
+          startDate: DEMO_TODAY,
+          sourceNoteId: null,
+          summary: "",
+        };
+        const task = attachTaskExtra(created, extra);
+        await taskRepository.save(task);
         setTasks((prev) => [task, ...prev]);
         updateMeta((prev) => ({
           ...prev,
           taskExtras: {
             ...prev.taskExtras,
-            [task.id]: { subtasks: [], blockedByIds: [], startDate: DEMO_TODAY, sourceNoteId: null, summary: "" },
+            [task.id]: extra,
           },
         }));
-        await enqueueChange("task", task);
+        await enqueueChange("task", task, { triggerSync: false });
         showToast(`已创建待办「${task.title.slice(0, 14)}」`);
       } else if (targetKind === "note") {
         const note = await createNote(
@@ -493,14 +604,14 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
           { noteRepository, ...common },
         );
         setNotes((prev) => [note, ...prev]);
-        await enqueueChange("note", note);
+        await enqueueChange("note", note, { triggerSync: false });
         showToast("已记录至闪念箱");
       } else {
         const amountValue = item.amount ?? 0;
         if (amountValue <= 0) {
           throw new Error("转为账单需要包含有效金额，例如 48.5 或 1200元");
         }
-        const bill = await createBill(
+        const created = await createBill(
           {
             title: item.title || trimmed,
             amount: amountValue,
@@ -512,21 +623,24 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
           },
           { billRepository, ...common },
         );
-        setBills((prev) => [bill, ...prev]);
         const scope: LedgerScope = projectId ? "project" : item.reimbursable ? "team" : ledgerScope;
+        const extra: BillExtra = {
+          scope,
+          reimbursementStatus: item.reimbursable ? "approving" : "none",
+          receiptNote: item.reimbursable ? "快速捕获标记为待报销" : "",
+          payerId: memberId,
+        };
+        const bill: Bill = { ...attachBillExtra(created, extra), updatedAt: created.createdAt };
+        await billRepository.save(bill);
+        setBills((prev) => [bill, ...prev]);
         updateMeta((prev) => ({
           ...prev,
           billExtras: {
             ...prev.billExtras,
-            [bill.id]: {
-              scope,
-              reimbursementStatus: item.reimbursable ? "approving" : "none",
-              receiptNote: item.reimbursable ? "快速捕获标记为待报销" : "",
-              payerId: memberId,
-            },
+            [bill.id]: extra,
           },
         }));
-        await enqueueChange("bill", bill);
+        await enqueueChange("bill", bill, { triggerSync: false });
         showToast(`已记账 ${bill.title}`);
       }
     };
@@ -550,42 +664,47 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
   async function toggleTask(task: Task) {
     const completed = !task.completed;
-    const updated: Task = {
-      ...task,
-      completed,
-      column: completed ? "done" : "week",
-      updatedAt: new Date().toISOString(),
-      version: task.version + 1,
-      deviceId: session?.deviceId ?? task.deviceId,
-    };
+    const updated = attachTaskExtra(
+      {
+        ...task,
+        completed,
+        column: completed ? "done" : "week",
+        updatedAt: new Date().toISOString(),
+        version: task.version + 1,
+        deviceId: session?.deviceId ?? task.deviceId,
+      },
+      meta.taskExtras[task.id],
+    );
     await taskRepository.save(updated);
     setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     await enqueueChange("task", updated);
   }
 
   async function updateTask(task: Task, extraPatch?: Partial<TaskExtra>) {
-    const updated: Task = {
-      ...task,
-      updatedAt: new Date().toISOString(),
-      version: task.version + 1,
-      deviceId: session?.deviceId ?? task.deviceId,
+    const currentExtra: TaskExtra = meta.taskExtras[task.id] ?? {
+      subtasks: task.subtasks ?? [],
+      blockedByIds: task.blockedByIds ?? [],
+      startDate: task.startDate ?? null,
+      sourceNoteId: task.sourceNoteId ?? null,
+      summary: task.summary ?? "",
     };
+    const nextExtra = extraPatch ? { ...currentExtra, ...extraPatch } : currentExtra;
+    const updated = attachTaskExtra(
+      {
+        ...task,
+        updatedAt: new Date().toISOString(),
+        version: task.version + 1,
+        deviceId: session?.deviceId ?? task.deviceId,
+      },
+      nextExtra,
+    );
     await taskRepository.save(updated);
     setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     if (extraPatch) {
-      updateMeta((prev) => {
-        const current = prev.taskExtras[task.id] ?? {
-          subtasks: [],
-          blockedByIds: [],
-          startDate: null,
-          sourceNoteId: null,
-          summary: "",
-        };
-        return {
-          ...prev,
-          taskExtras: { ...prev.taskExtras, [task.id]: { ...current, ...extraPatch } },
-        };
-      });
+      updateMeta((prev) => ({
+        ...prev,
+        taskExtras: { ...prev.taskExtras, [task.id]: nextExtra },
+      }));
     }
     await enqueueChange("task", updated);
   }
@@ -598,17 +717,20 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   ) {
     const target = tasks.find((item) => item.id === taskId);
     if (!target) return;
-    const updated: Task = {
-      ...target,
-      projectId: patch && "projectId" in patch ? (patch.projectId ?? null) : target.projectId,
-      assigneeId: patch?.assigneeId ?? target.assigneeId,
-      priority: patch && "priority" in patch ? (patch.priority ?? null) : target.priority,
-      column,
-      completed: column === "done",
-      updatedAt: new Date().toISOString(),
-      version: target.version + 1,
-      deviceId: session?.deviceId ?? target.deviceId,
-    };
+    const updated = attachTaskExtra(
+      {
+        ...target,
+        projectId: patch && "projectId" in patch ? (patch.projectId ?? null) : target.projectId,
+        assigneeId: patch?.assigneeId ?? target.assigneeId,
+        priority: patch && "priority" in patch ? (patch.priority ?? null) : target.priority,
+        column,
+        completed: column === "done",
+        updatedAt: new Date().toISOString(),
+        version: target.version + 1,
+        deviceId: session?.deviceId ?? target.deviceId,
+      },
+      meta.taskExtras[target.id],
+    );
     await taskRepository.save(updated);
     setTasks((prev) => {
       const rest = prev.filter((item) => item.id !== taskId);
@@ -625,7 +747,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   }
 
   async function quickCreateColumnTask(title: string, column: Exclude<TaskColumn, null>, patch?: KanbanTaskPatch) {
-    const task = await createTask(
+    const created = await createTask(
       {
         title,
         assigneeId: patch?.assigneeId ?? "me",
@@ -641,12 +763,15 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         deviceId: session?.deviceId ?? null,
       },
     );
+    const extra: TaskExtra = { subtasks: [], blockedByIds: [], startDate: DEMO_TODAY, sourceNoteId: null, summary: "" };
+    const task = attachTaskExtra(created, extra);
+    await taskRepository.save(task);
     setTasks((prev) => [task, ...prev]);
     updateMeta((prev) => ({
       ...prev,
       taskExtras: {
         ...prev.taskExtras,
-        [task.id]: { subtasks: [], blockedByIds: [], startDate: DEMO_TODAY, sourceNoteId: null, summary: "" },
+        [task.id]: extra,
       },
     }));
     await enqueueChange("task", task);
@@ -656,42 +781,30 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     await taskRepository.remove(task.id);
     setTasks((prev) => prev.filter((item) => item.id !== task.id));
     if (selection?.type === "task" && selection.id === task.id) setSelection(null);
-    if (session) {
-      await outboxRepository.enqueue({
-        id: createId(),
-        workspaceId: session.workspaceId,
-        deviceId: session.deviceId,
-        entityType: "task",
-        entityId: task.id,
-        operation: "delete",
-        version: task.version + 1,
-        payload: null,
-        occurredAt: new Date().toISOString(),
-      });
-    }
+    await enqueueChange("task", task, { operation: "delete" });
   }
 
   async function updateBill(bill: Bill, extraPatch?: Partial<BillExtra>) {
+    const currentExtra: BillExtra = meta.billExtras[bill.id] ?? {
+      scope: bill.scope ?? (bill.projectId ? "project" : "team"),
+      reimbursementStatus: bill.reimbursementStatus ?? "none",
+      receiptNote: bill.receiptNote ?? "",
+      payerId: bill.payerId ?? bill.ownerId,
+    };
+    const nextExtra = extraPatch ? { ...currentExtra, ...extraPatch } : currentExtra;
     const updated: Bill = {
-      ...bill,
+      ...attachBillExtra(bill, nextExtra),
+      updatedAt: new Date().toISOString(),
       version: bill.version + 1,
       deviceId: session?.deviceId ?? bill.deviceId,
     };
     await billRepository.save(updated);
     setBills((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     if (extraPatch) {
-      updateMeta((prev) => {
-        const current = prev.billExtras[bill.id] ?? {
-          scope: bill.projectId ? "project" : "team",
-          reimbursementStatus: "none",
-          receiptNote: "",
-          payerId: bill.ownerId,
-        };
-        return {
-          ...prev,
-          billExtras: { ...prev.billExtras, [bill.id]: { ...current, ...extraPatch } },
-        };
-      });
+      updateMeta((prev) => ({
+        ...prev,
+        billExtras: { ...prev.billExtras, [bill.id]: nextExtra },
+      }));
     }
     await enqueueChange("bill", updated);
   }
@@ -707,6 +820,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     await billRepository.remove(bill.id);
     setBills((prev) => prev.filter((item) => item.id !== bill.id));
     if (selection?.type === "bill" && selection.id === bill.id) setSelection(null);
+    await enqueueChange("bill", bill, { operation: "delete" });
   }
 
   async function updateNote(note: Note) {
@@ -725,6 +839,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     await noteRepository.remove(note.id);
     setNotes((prev) => prev.filter((item) => item.id !== note.id));
     if (selection?.type === "note" && selection.id === note.id) setSelection(null);
+    await enqueueChange("note", note, { operation: "delete" });
   }
 
   async function convertNoteToTask(note: Note) {
@@ -734,7 +849,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       deviceId: session?.deviceId ?? null,
     };
     const projectId = resolveProjectId(note.tags[0] ?? null);
-    const task = await createTask(
+    const created = await createTask(
       {
         title: note.content.slice(0, 48),
         projectId,
@@ -744,6 +859,15 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       },
       { taskRepository, ...common },
     );
+    const extra: TaskExtra = {
+      subtasks: [],
+      blockedByIds: [],
+      startDate: DEMO_TODAY,
+      sourceNoteId: note.id,
+      summary: note.content,
+    };
+    const task = attachTaskExtra(created, extra);
+    await taskRepository.save(task);
     const updatedNote: Note = {
       ...note,
       status: "converted",
@@ -760,16 +884,10 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       ...prev,
       taskExtras: {
         ...prev.taskExtras,
-        [task.id]: {
-          subtasks: [],
-          blockedByIds: [],
-          startDate: DEMO_TODAY,
-          sourceNoteId: note.id,
-          summary: note.content,
-        },
+        [task.id]: extra,
       },
     }));
-    await enqueueChange("task", task);
+    await enqueueChange("task", task, { triggerSync: false });
     await enqueueChange("note", updatedNote);
     showToast("闪念已流转为待办并保留溯源");
   }
@@ -778,7 +896,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     const parsed = parseCapture(note.content);
     const amount = parsed?.amount ?? 100;
     const projectId = resolveProjectId(note.tags[0] ?? null);
-    const bill = await createBill(
+    const created = await createBill(
       {
         title: (parsed?.title || note.content).slice(0, 40),
         amount,
@@ -796,6 +914,14 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         deviceId: session?.deviceId ?? null,
       },
     );
+    const extra: BillExtra = {
+      scope: projectId ? "project" : "team",
+      reimbursementStatus: "approving",
+      receiptNote: `由闪念转换：${note.content}`,
+      payerId: "me",
+    };
+    const bill: Bill = { ...attachBillExtra(created, extra), updatedAt: created.createdAt };
+    await billRepository.save(bill);
     const updatedNote: Note = {
       ...note,
       status: "converted",
@@ -812,25 +938,72 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       ...prev,
       billExtras: {
         ...prev.billExtras,
-        [bill.id]: {
-          scope: projectId ? "project" : "team",
-          reimbursementStatus: "approving",
-          receiptNote: `由闪念转换：${note.content}`,
-          payerId: "me",
-        },
+        [bill.id]: extra,
       },
     }));
-    await enqueueChange("bill", bill);
+    await enqueueChange("bill", bill, { triggerSync: false });
     await enqueueChange("note", updatedNote);
     showToast("闪念已流转为账单并保留溯源");
+  }
+
+  function handleApiUrlChange(nextUrl: string) {
+    setApiUrl(nextUrl);
+    apiUrlRef.current = nextUrl;
+    setConnectionCheckStatus("");
+    void storage.saveApiUrl(nextUrl);
+  }
+
+  async function handleTestConnection() {
+    const normalized = apiUrl.trim() || DEFAULT_API_URL;
+    setConnectionChecking(true);
+    setConnectionCheckStatus("正在检测服务状态…");
+    try {
+      await storage.saveApiUrl(normalized);
+      const client = new FastFlowApiClient(normalized, () => null);
+      const result = await client.health();
+      setConnectionCheckStatus(result.status === "ok" ? "连接正常 · 同步服务在线" : `服务返回：${result.status}`);
+    } catch (reason) {
+      setConnectionCheckStatus(reason instanceof Error ? `连接失败：${reason.message}` : "无法连接同步服务");
+    } finally {
+      setConnectionChecking(false);
+    }
+  }
+
+  async function handleSwitchWorkspace(workspaceId: string) {
+    if (!session || session.workspaceId === workspaceId) return;
+    const nextSession: AuthSession = { ...session, workspaceId };
+    await sessionStore.set(nextSession);
+    setSession(nextSession);
+    sessionRef.current = nextSession;
+    setSelection(null);
+    await synchronize(nextSession, apiUrlRef.current);
+    showToast("已切换团队工作区");
+  }
+
+  async function handleInviteMember(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!session) return;
+    const email = inviteEmail.trim();
+    if (!email) return;
+    setInviteStatus("正在邀请成员…");
+    try {
+      const client = new FastFlowApiClient(apiUrl.trim() || DEFAULT_API_URL, () => session.token);
+      await client.inviteWorkspaceMember(session.workspaceId, { email, role: "member" });
+      setInviteEmail("");
+      setInviteStatus(`已将 ${email} 加入当前工作区`);
+    } catch (reason) {
+      setInviteStatus(reason instanceof Error ? `邀请失败：${reason.message}` : "邀请成员失败");
+    }
   }
 
   async function handleAuthenticate(event: FormEvent<HTMLFormElement>, action: "login" | "register") {
     event.preventDefault();
     setAuthError("");
     setAuthBusy(true);
+    const normalizedUrl = apiUrl.trim() || DEFAULT_API_URL;
     try {
-      const client = new FastFlowApiClient(apiUrl, () => null);
+      await storage.saveApiUrl(normalizedUrl);
+      const client = new FastFlowApiClient(normalizedUrl, () => null);
       const auth =
         action === "register"
           ? await client.register({
@@ -839,15 +1012,22 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               displayName: displayName || authEmail.split("@")[0] || "FastFlow 成员",
             })
           : await client.login({ email: authEmail, password: authPassword });
-      const authorizedClient = new FastFlowApiClient(apiUrl, () => auth.token);
-      const device = await authorizedClient.createDevice({ name: "FastFlow Web", platform: "web" });
+      const authorizedClient = new FastFlowApiClient(normalizedUrl, () => auth.token);
+      const device = await authorizedClient.createDevice({
+        name: storage.backend === "sqlite" ? "FastFlow Desktop" : "FastFlow Web",
+        platform: storage.backend === "sqlite" ? "windows" : "web",
+      });
       const nextSession: AuthSession = { ...auth, deviceId: device.id };
       await sessionStore.set(nextSession);
       setSession(nextSession);
+      sessionRef.current = nextSession;
+      setSyncState("syncing");
       setSyncStatus("已登录，正在同步…");
-      await synchronize(nextSession);
+      await refreshWorkspaces(nextSession, normalizedUrl);
+      await synchronize(nextSession, normalizedUrl);
       setAuthPassword("");
     } catch (reason) {
+      setSyncState("error");
       setAuthError(reason instanceof Error ? reason.message : "连接云同步服务失败");
     } finally {
       setAuthBusy(false);
@@ -857,19 +1037,23 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   async function handleLogout() {
     if (session) {
       try {
-        await new FastFlowApiClient(apiUrl, () => session.token).logout();
+        await new FastFlowApiClient(apiUrl.trim() || DEFAULT_API_URL, () => session.token).logout();
       } catch {
         /* Local logout succeeds offline */
       }
     }
     await sessionStore.clear();
     setSession(null);
-    setSyncStatus("本地工作区 · 自动保存");
+    sessionRef.current = null;
+    setWorkspaces([]);
+    setInviteStatus("");
+    setSyncState("offline");
+    setSyncStatus(`本地 ${storage.backend === "sqlite" ? "SQLite" : "IndexedDB"} · 自动保存`);
   }
 
   async function handleExport() {
     try {
-      const snapshot = await exportWorkspace();
+      const snapshot = await exportWorkspace(storage.transferStores);
       const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: "application/json" });
       const anchor = document.createElement("a");
       anchor.href = URL.createObjectURL(blob);
@@ -885,7 +1069,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   async function handleImport(file: File | undefined) {
     if (!file) return;
     try {
-      await importWorkspace(JSON.parse(await file.text()));
+      await importWorkspace(JSON.parse(await file.text()), storage.transferStores);
       await loadWorkspace();
       setSyncOpen(false);
       showToast("已恢复备份工作区");
@@ -962,7 +1146,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               currentMember={currentMember}
               projects={meta.projects}
               selectedProjectFilter={selectedProjectFilter}
-              syncConnected={Boolean(session)}
+              syncState={syncState}
               syncOpen={syncOpen}
               taskCount={activeTaskCount}
               noteCount={inboxNoteCount}
@@ -986,7 +1170,15 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
             <SyncPopover
               open={syncOpen}
               session={session}
+              syncState={syncState}
               syncStatus={syncStatus}
+              storageBackend={storage.backend}
+              apiUrl={apiUrl}
+              connectionCheckStatus={connectionCheckStatus}
+              connectionChecking={connectionChecking}
+              workspaces={workspaces}
+              inviteEmail={inviteEmail}
+              inviteStatus={inviteStatus}
               authEmail={authEmail}
               authPassword={authPassword}
               displayName={displayName}
@@ -994,6 +1186,11 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               authError={authError}
               fileInputRef={fileInputRef}
               onClose={() => setSyncOpen(false)}
+              onApiUrlChange={handleApiUrlChange}
+              onTestConnection={() => void handleTestConnection()}
+              onSwitchWorkspace={(workspaceId) => void handleSwitchWorkspace(workspaceId)}
+              onInviteEmailChange={setInviteEmail}
+              onInviteMember={(event) => void handleInviteMember(event)}
               onAuthEmailChange={setAuthEmail}
               onAuthPasswordChange={setAuthPassword}
               onDisplayNameChange={setDisplayName}
@@ -1067,7 +1264,15 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               <SyncPopover
                 open={syncOpen}
                 session={session}
+                syncState={syncState}
                 syncStatus={syncStatus}
+                storageBackend={storage.backend}
+                apiUrl={apiUrl}
+                connectionCheckStatus={connectionCheckStatus}
+                connectionChecking={connectionChecking}
+                workspaces={workspaces}
+                inviteEmail={inviteEmail}
+                inviteStatus={inviteStatus}
                 authEmail={authEmail}
                 authPassword={authPassword}
                 displayName={displayName}
@@ -1075,6 +1280,11 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                 authError={authError}
                 fileInputRef={fileInputRef}
                 onClose={() => setSyncOpen(false)}
+                onApiUrlChange={handleApiUrlChange}
+                onTestConnection={() => void handleTestConnection()}
+                onSwitchWorkspace={(workspaceId) => void handleSwitchWorkspace(workspaceId)}
+                onInviteEmailChange={setInviteEmail}
+                onInviteMember={(event) => void handleInviteMember(event)}
                 onAuthEmailChange={setAuthEmail}
                 onAuthPasswordChange={setAuthPassword}
                 onDisplayNameChange={setDisplayName}

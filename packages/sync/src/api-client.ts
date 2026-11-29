@@ -20,6 +20,12 @@ interface AuthResponse {
   workspaceId: string;
 }
 
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  role: "owner" | "admin" | "member" | "viewer";
+}
+
 export class ApiRequestError extends Error {
   constructor(
     public readonly status: number,
@@ -33,7 +39,7 @@ export class FastFlowApiClient implements SyncTransport {
   constructor(
     private readonly baseUrl: string,
     private readonly getToken: () => string | null,
-    private readonly fetcher: typeof fetch = fetch,
+    private readonly fetcher: typeof fetch = (...args) => globalThis.fetch(...args),
   ) {}
 
   async register(input: { email: string; password: string; displayName: string }): Promise<AuthResponse> {
@@ -46,6 +52,24 @@ export class FastFlowApiClient implements SyncTransport {
 
   async createDevice(input: { name: string; platform: string }): Promise<{ id: string }> {
     return this.request("/devices", { method: "POST", body: input }) as Promise<{ id: string }>;
+  }
+
+  async health(): Promise<{ status: string }> {
+    return this.request("/health", { method: "GET" }, false) as Promise<{ status: string }>;
+  }
+
+  async listWorkspaces(): Promise<{ workspaces: WorkspaceSummary[] }> {
+    return this.request("/workspaces", { method: "GET" }) as Promise<{ workspaces: WorkspaceSummary[] }>;
+  }
+
+  async inviteWorkspaceMember(
+    workspaceId: string,
+    input: { email: string; role: "admin" | "member" | "viewer" },
+  ): Promise<{ workspaceId: string; userId: string; role: string }> {
+    return this.request(`/workspaces/${encodeURIComponent(workspaceId)}/members`, {
+      method: "POST",
+      body: input,
+    }) as Promise<{ workspaceId: string; userId: string; role: string }>;
   }
 
   async logout(): Promise<void> {
@@ -71,7 +95,8 @@ export class FastFlowApiClient implements SyncTransport {
     if (init.body !== undefined) headers["Content-Type"] = "application/json";
     const token = this.getToken();
     if (authenticated && token) headers.Authorization = `Bearer ${token}`;
-    const response = await this.fetcher(`${this.baseUrl.replace(/\/$/, "")}${path}`, {
+    const fetcher = this.fetcher;
+    const response = await fetcher(`${this.baseUrl.replace(/\/$/, "")}${path}`, {
       method: init.method,
       headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),

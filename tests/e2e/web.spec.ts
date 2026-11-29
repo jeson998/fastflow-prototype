@@ -240,3 +240,95 @@ test("follows OS prefers-color-scheme: dark by default and validates 90-degree n
   await expect(panelPage.getByRole("menu", { name: "选择账本项目" })).toBeVisible();
   await panelContext.close();
 });
+
+test("syncs task and reimbursable bill across two browser clients via live Fastify API", async ({ browser }) => {
+  const [{ buildApp }, { InMemoryApiRepository }] = await Promise.all([
+    import("../../server/api/src/app"),
+    import("../../server/api/src/repository"),
+  ]);
+  const api = buildApp(new InMemoryApiRepository());
+  const apiBaseUrl = await api.listen({ host: "127.0.0.1", port: 0 });
+
+  const ctxA = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const ctxB = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+
+  try {
+    const pageA = await ctxA.newPage();
+    const pageB = await ctxB.newPage();
+    await pageA.goto("/");
+    await pageB.goto("/");
+
+    // Both clients start offline
+    await expect(pageA.locator(".ff-avatar-circle")).toHaveAttribute("data-sync", "offline");
+    await expect(pageB.locator(".ff-avatar-circle")).toHaveAttribute("data-sync", "offline");
+
+    // Client A configures API URL, tests connection, and registers
+    await pageA.getByLabel("账号与同步设置").click();
+    await pageA.getByLabel("同步服务地址").fill(apiBaseUrl);
+    await pageA.getByRole("button", { name: "测试连接" }).click();
+    await expect(pageA.getByText("连接正常 · 同步服务在线")).toBeVisible();
+
+    await pageA.getByLabel("邮箱").fill("alice-e2e@fastflow.dev");
+    await pageA.getByLabel("密码").fill("safe-pass-123");
+    await pageA.getByLabel("显示名称").fill("林致远");
+    await pageA.getByRole("button", { name: "注册账号" }).click();
+    await expect(pageA.locator(".ff-avatar-circle")).toHaveAttribute("data-sync", "synced");
+
+    // Client B configures API URL and registers
+    await pageB.getByLabel("账号与同步设置").click();
+    await pageB.getByLabel("同步服务地址").fill(apiBaseUrl);
+    await pageB.getByLabel("邮箱").fill("bob-e2e@fastflow.dev");
+    await pageB.getByLabel("密码").fill("safe-pass-456");
+    await pageB.getByLabel("显示名称").fill("周明远");
+    await pageB.getByRole("button", { name: "注册账号" }).click();
+    await expect(pageB.locator(".ff-avatar-circle")).toHaveAttribute("data-sync", "synced");
+
+    // Client A invites Client B to its workspace
+    await pageA.getByLabel("邀请成员邮箱").fill("bob-e2e@fastflow.dev");
+    await pageA.getByRole("button", { name: "共享" }).click();
+    await expect(pageA.getByText("已将 bob-e2e@fastflow.dev 加入当前工作区")).toBeVisible();
+    await pageA.getByLabel("关闭同步面板").click();
+
+    // Client A creates a task with project and a reimbursable bill
+    const captureA = pageA.getByLabel("全局自然语言捕获");
+    await captureA.fill("双端同步验收看板任务 #快流核心");
+    await captureA.press("Enter");
+    await expect(pageA.getByText("双端同步验收看板任务", { exact: true }).first()).toBeVisible();
+
+    await captureA.fill("客户差旅报销 368.5 #快流核心 报销");
+    await captureA.press("Enter");
+    await expect(pageA.locator(".ff-avatar-circle")).toHaveAttribute("data-sync", "synced");
+
+    // Client B reloads workspaces by re-opening sync or clicking sync, switches to shared workspace, and pulls
+    await pageB.reload();
+    await pageB.getByLabel("账号与同步设置").click();
+    const wsButtons = pageB.locator(".ff-sync-ws-item");
+    await expect(wsButtons).toHaveCount(2);
+    // Switch to the invited member workspace (role === member)
+    await pageB.locator(".ff-sync-ws-item", { hasText: "member" }).click();
+    await expect(pageB.locator(".ff-avatar-circle")).toHaveAttribute("data-sync", "synced");
+    await pageB.getByLabel("关闭同步面板").click();
+
+    // Client B sees the exact synced task and reimbursable bill
+    await pageB.getByRole("tab", { name: "全部" }).click();
+    await expect(pageB.getByText("双端同步验收看板任务", { exact: true })).toHaveCount(1);
+
+    await pageB.locator(".ff-topbar-nav").getByRole("button", { name: "账本", exact: true }).click();
+    await expect(pageB.getByText("客户差旅报销").first()).toBeVisible();
+    await expect(pageB.getByText("−¥368.50").first()).toBeVisible();
+
+    // Second sync on Client B is idempotent with zero duplicates
+    await pageB.getByLabel("账号与同步设置").click();
+    await pageB.getByRole("button", { name: "立即同步" }).click();
+    await expect(pageB.getByRole("dialog", { name: "云同步与数据管理" }).getByText("上传 0 / 下载 0")).toBeVisible();
+    await pageB.getByLabel("关闭同步面板").click();
+
+    await pageB.locator(".ff-topbar-nav").getByRole("button", { name: "待办", exact: true }).click();
+    await pageB.getByRole("tab", { name: "全部" }).click();
+    await expect(pageB.getByText("双端同步验收看板任务", { exact: true })).toHaveCount(1);
+  } finally {
+    await ctxA.close();
+    await ctxB.close();
+    await api.close();
+  }
+});

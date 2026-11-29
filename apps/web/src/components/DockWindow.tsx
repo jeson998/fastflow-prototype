@@ -36,10 +36,12 @@ export function DockWindow() {
       panelVisible: true,
       pinned: false,
       syncConnected: false,
+      syncState: "offline",
     };
   });
 
   const effectiveTheme: ThemeMode = state.theme === "system" ? systemTheme : state.theme;
+  const effectiveSyncState = state.syncState ?? (state.syncConnected ? "synced" : "offline");
 
   useEffect(() => {
     document.documentElement.dataset.window = "dock";
@@ -181,10 +183,18 @@ export function DockWindow() {
             className="ff-avatar-trigger"
             onMouseDown={handleButtonMouseDown}
             onClick={() => void dockToggleSync()}
-            title={state.syncConnected ? "云同步已连接" : "账号同步、备份与演示数据"}
+            title={
+              effectiveSyncState === "synced"
+                ? "云同步已就绪"
+                : effectiveSyncState === "syncing"
+                  ? "正在同步团队工作区…"
+                  : effectiveSyncState === "error"
+                    ? "云同步异常（点击查看）"
+                    : "账号同步、备份与演示数据"
+            }
             aria-label="账号与同步设置"
           >
-            <span className="ff-avatar-circle" data-sync={state.syncConnected ? "online" : "local"}>
+            <span className="ff-avatar-circle" data-sync={effectiveSyncState}>
               林
             </span>
           </button>

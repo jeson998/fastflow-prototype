@@ -12,6 +12,7 @@ import {
   Sun,
   Wallet,
 } from "lucide-react";
+import type { SyncIndicatorState } from "../bridge/tauri";
 import type { HostMode, TeamMember, WorkspaceProject, WorkspaceView } from "../types/workspace";
 import { BrandMark } from "./BrandMark";
 
@@ -24,7 +25,7 @@ interface DockProps {
   currentMember: TeamMember;
   projects: WorkspaceProject[];
   selectedProjectFilter: string | null;
-  syncConnected: boolean;
+  syncState: SyncIndicatorState;
   syncOpen: boolean;
   taskCount: number;
   noteCount: number;
@@ -55,7 +56,7 @@ export function Dock({
   currentMember,
   projects,
   selectedProjectFilter,
-  syncConnected,
+  syncState,
   syncOpen,
   taskCount,
   noteCount,
@@ -244,17 +245,33 @@ export function Dock({
           type="button"
           className={`ff-avatar-trigger ${syncOpen ? "is-open" : ""} ${expanded ? "is-expanded" : ""}`}
           onClick={onToggleSync}
-          title="账号同步、备份与演示数据"
+          title={
+            syncState === "synced"
+              ? "云同步已就绪"
+              : syncState === "syncing"
+                ? "正在同步团队工作区…"
+                : syncState === "error"
+                  ? "云同步异常（点击查看）"
+                  : "账号同步、备份与演示数据"
+          }
           aria-label="账号与同步设置"
           aria-expanded={syncOpen}
         >
-          <span className="ff-avatar-circle" data-sync={syncConnected ? "online" : "local"}>
+          <span className="ff-avatar-circle" data-sync={syncState}>
             {currentMember.short}
           </span>
           {expanded ? (
             <span className="ff-avatar-meta">
               <span className="ff-avatar-name">{currentMember.name}</span>
-              <span className="ff-avatar-sub">{syncConnected ? "已连接云同步" : "本地存储模式"}</span>
+              <span className="ff-avatar-sub">
+                {syncState === "synced"
+                  ? "已连接云同步"
+                  : syncState === "syncing"
+                    ? "正在同步…"
+                    : syncState === "error"
+                      ? "同步异常"
+                      : "本地存储模式"}
+              </span>
             </span>
           ) : null}
         </button>
