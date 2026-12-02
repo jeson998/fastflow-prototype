@@ -1,3 +1,4 @@
+import { DEFAULT_AI_CONFIG } from "@fastflow/ai";
 import {
   DEFAULT_FINANCE_BUDGETS,
   normalizeReimbursementStatus,
@@ -158,6 +159,8 @@ function defaultMetaStore(): WorkspaceMetaStore {
     templates: [],
     budgetConfig: buildBudgetConfigFromProjects(DEFAULT_PROJECTS, DEFAULT_FINANCE_BUDGETS),
     demoRole: "owner",
+    aiConfig: { ...DEFAULT_AI_CONFIG, enabled: false },
+    stagingBills: [],
   };
 }
 
@@ -202,6 +205,14 @@ function normalizeMetaStore(
       templates: Array.isArray(parsed.templates) ? parsed.templates : [],
       budgetConfig,
       demoRole,
+      aiConfig: parsed.aiConfig
+        ? {
+            ...DEFAULT_AI_CONFIG,
+            ...parsed.aiConfig,
+            enabled: Boolean(parsed.aiConfig.enabled),
+          }
+        : { ...DEFAULT_AI_CONFIG, enabled: false },
+      stagingBills: Array.isArray(parsed.stagingBills) ? parsed.stagingBills : [],
     };
   }
   return defaultMetaStore();

@@ -1,8 +1,10 @@
+import { AI_PROVIDER_PRESETS, type AiEnhancementConfig } from "@fastflow/ai";
 import type { WorkspaceFinanceRole } from "@fastflow/domain";
 import type { AuthSession, WorkspaceSummary } from "@fastflow/sync";
 import type { ThemeMode } from "@fastflow/ui";
 import {
   Cloud,
+  Cpu,
   Download,
   EyeOff,
   Link2,
@@ -30,6 +32,7 @@ interface SyncPopoverProps {
   autoHideOnBlur?: boolean;
   activeRole: WorkspaceFinanceRole;
   isServerRoleLocked: boolean;
+  aiConfig: AiEnhancementConfig;
   session: AuthSession | null;
   syncState: SyncIndicatorState;
   syncStatus: string;
@@ -51,6 +54,7 @@ interface SyncPopoverProps {
   onToggleHost: () => void;
   onToggleAutoHideOnBlur?: (next: boolean) => void;
   onRoleChange: (role: WorkspaceFinanceRole) => void;
+  onAiConfigChange: (next: AiEnhancementConfig) => void;
   onApiUrlChange: (value: string) => void;
   onTestConnection: () => void;
   onSwitchWorkspace: (workspaceId: string) => void;
@@ -77,6 +81,7 @@ export function SyncPopover({
   autoHideOnBlur = false,
   activeRole,
   isServerRoleLocked,
+  aiConfig,
   session,
   syncState,
   syncStatus,
@@ -98,6 +103,7 @@ export function SyncPopover({
   onToggleHost,
   onToggleAutoHideOnBlur,
   onRoleChange,
+  onAiConfigChange,
   onApiUrlChange,
   onTestConnection,
   onSwitchWorkspace,
@@ -204,6 +210,101 @@ export function SyncPopover({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="ff-ai-pref-box">
+            <div className="ff-pref-row">
+              <span className="ff-pref-label">
+                <Cpu size={13} strokeWidth={1.5} />
+                <span>AI 识图与口语增强（可选）</span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={aiConfig.enabled}
+                aria-label="AI 识图增强开关"
+                className={`ff-switch-pill ${aiConfig.enabled ? "is-on" : ""}`}
+                onClick={() => onAiConfigChange({ ...aiConfig, enabled: !aiConfig.enabled })}
+              >
+                <span>{aiConfig.enabled ? "已开启" : "默认关闭"}</span>
+              </button>
+            </div>
+            <p className="ff-ai-pref-desc">
+              关闭时使用 0ms 本地离线快判引擎；开启后支持发票/账单截图自动识图填单与复杂口语推理。
+            </p>
+
+            {aiConfig.enabled ? (
+              <div className="ff-ai-config-panel">
+                <div className="ff-segmented" role="group" aria-label="AI 调用模式">
+                  <button
+                    type="button"
+                    className={`ff-seg-btn ${aiConfig.mode === "direct-byok" ? "is-active" : ""}`}
+                    onClick={() => onAiConfigChange({ ...aiConfig, mode: "direct-byok" })}
+                  >
+                    本地直连 BYOK
+                  </button>
+                  <button
+                    type="button"
+                    className={`ff-seg-btn ${aiConfig.mode === "server-proxy" ? "is-active" : ""}`}
+                    onClick={() => onAiConfigChange({ ...aiConfig, mode: "server-proxy" })}
+                  >
+                    服务端代理
+                  </button>
+                </div>
+
+                {aiConfig.mode === "direct-byok" ? (
+                  <>
+                    <div className="ff-chip-wrap">
+                      {AI_PROVIDER_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className={`ff-option-chip ${aiConfig.preset === preset.id ? "is-active" : ""}`}
+                          onClick={() =>
+                            onAiConfigChange({
+                              ...aiConfig,
+                              preset: preset.id,
+                              baseUrl: preset.baseUrl,
+                              model: preset.model,
+                            })
+                          }
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      className="ff-field-input ff-mono"
+                      aria-label="AI 模型接口地址"
+                      value={aiConfig.baseUrl}
+                      onChange={(event) => onAiConfigChange({ ...aiConfig, baseUrl: event.target.value })}
+                      placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"
+                    />
+                    <div className="ff-quick-bill-grid-2">
+                      <input
+                        className="ff-field-input ff-mono"
+                        aria-label="AI 模型名称"
+                        value={aiConfig.model}
+                        onChange={(event) => onAiConfigChange({ ...aiConfig, model: event.target.value })}
+                        placeholder="qwen-vl-max-latest"
+                      />
+                      <input
+                        className="ff-field-input ff-mono"
+                        type="password"
+                        aria-label="AI API Key"
+                        value={aiConfig.apiKey}
+                        onChange={(event) => onAiConfigChange({ ...aiConfig, apiKey: event.target.value })}
+                        placeholder="API Key（Ollama 可留空）"
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <span className="ff-sync-sub">
+                    将通过上方同步服务地址的 POST /ai/parse-ledger 代理调用团队共享视觉模型。
+                  </span>
+                )}
+              </div>
+            ) : null}
           </div>
         </div>
 

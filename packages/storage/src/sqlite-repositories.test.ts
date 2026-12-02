@@ -23,6 +23,20 @@ class InMemorySqliteDriver implements SqliteDriver {
   private readonly entities = new Map<string, string>();
   private readonly outbox = new Map<string, { payload: string; status: string; occurred_at: string }>();
   private readonly meta = new Map<string, string>();
+  private readonly receipts = new Map<
+    string,
+    {
+      id: string;
+      bill_id: string | null;
+      sha256: string;
+      mime: string;
+      size_bytes: number;
+      thumb_data_url: string;
+      local_path: string | null;
+      remote_url: string | null;
+      created_at: string;
+    }
+  >();
 
   async executeBatch(statements: SqliteStatement[]): Promise<void> {
     for (const statement of statements) {
@@ -46,6 +60,39 @@ class InMemorySqliteDriver implements SqliteDriver {
     }
     if (/^CREATE TABLE IF NOT EXISTS fastflow_meta/i.test(normalized)) {
       this.tables.add("fastflow_meta");
+      return;
+    }
+    if (/^CREATE TABLE IF NOT EXISTS fastflow_receipts/i.test(normalized)) {
+      this.tables.add("fastflow_receipts");
+      return;
+    }
+    if (/^CREATE INDEX IF NOT EXISTS idx_fastflow_receipts_sha256/i.test(normalized)) {
+      this.tables.add("idx_fastflow_receipts_sha256");
+      return;
+    }
+    if (/^INSERT INTO fastflow_receipts/i.test(normalized)) {
+      const [id, bill_id, sha256, mime, size_bytes, thumb_data_url, local_path, remote_url, created_at] = params as [
+        string,
+        string | null,
+        string,
+        string,
+        number,
+        string,
+        string | null,
+        string | null,
+        string,
+      ];
+      this.receipts.set(id, {
+        id,
+        bill_id,
+        sha256,
+        mime,
+        size_bytes,
+        thumb_data_url,
+        local_path,
+        remote_url,
+        created_at,
+      });
       return;
     }
     if (/^INSERT INTO fastflow_entities/i.test(normalized)) {
@@ -126,6 +173,15 @@ class InMemorySqliteDriver implements SqliteDriver {
       const [id] = params as [string];
       const payload = this.meta.get(id);
       return (payload ? [{ payload }] : []) as T[];
+    }
+    if (/^SELECT \* FROM fastflow_receipts WHERE bill_id = \? ORDER BY created_at DESC$/i.test(normalized)) {
+      const [billId] = params as [string];
+      return [...this.receipts.values()].filter((r) => r.bill_id === billId) as T[];
+    }
+    if (/^SELECT \* FROM fastflow_receipts WHERE sha256 = \? LIMIT 1$/i.test(normalized)) {
+      const [sha256] = params as [string];
+      const hit = [...this.receipts.values()].find((r) => r.sha256 === sha256);
+      return (hit ? [hit] : []) as T[];
     }
     throw new Error(`Unsupported query SQL in test driver: ${normalized}`);
   }

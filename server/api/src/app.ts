@@ -24,9 +24,26 @@ const changeInput = z.object({
   payload: z.unknown(),
   occurredAt: z.string().datetime(),
 });
+const parseLedgerInput = z.object({
+  text: z.string().max(4000).optional().default(""),
+  images: z.array(z.string().max(1_500_000)).max(5).optional().default([]),
+  workspaceContext: z.object({
+    todayDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    currentMember: z.object({ id: z.string(), name: z.string() }),
+    members: z.array(z.object({ id: z.string(), name: z.string() })).max(100),
+    projects: z.array(z.object({ id: z.string(), name: z.string() })).max(100),
+  }),
+});
 
-export function buildApp(repository: ApiRepository): FastifyInstance {
-  const app = Fastify({ logger: false });
+export interface BuildAppOptions {
+  vlmApiKey?: string;
+  vlmBaseUrl?: string;
+  vlmModel?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export function buildApp(repository: ApiRepository, options?: BuildAppOptions): FastifyInstance {
+  const app = Fastify({ logger: false, bodyLimit: 4 * 1024 * 1024 });
   void app.register(cors, { origin: process.env.CORS_ORIGIN?.split(",") ?? true, methods: ["GET", "POST"] });
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof ZodError) return reply.code(400).send({ error: "Invalid request", details: error.issues });
@@ -121,5 +138,91 @@ export function buildApp(repository: ApiRepository): FastifyInstance {
     const query = z.object({ workspaceId: z.string().min(1), cursor: z.string().optional() }).parse(request.query);
     return repository.pullChanges(userId, query.workspaceId, query.cursor ?? null);
   });
+
+  // Rate limit map for /ai/parse-ledger (20 requests per minute per client key)
+  const aiRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+  app.post("/ai/parse-ledger", async (request, reply) => {
+    const input = parseLedgerInput.parse(request.body);
+    if (!input.text.trim() && input.images.length === 0) {
+      return reply.code(400).send({ error: "请提供待解析文字或至少一张票据图片" });
+    }
+    const totalPayloadLen = input.text.length + input.images.reduce((sum, img) => sum + img.length, 0);
+    if (totalPayloadLen > 4 * 1024 * 1024) {
+      return reply.code(413).send({ error: "单次票据解析请求超过 4MB 上限" });
+    }
+
+    const bucketKey = request.headers.authorization ?? request.ip ?? "anon";
+    const now = Date.now();
+    const bucket = aiRateBuckets.get(bucketKey);
+    if (!bucket || now > bucket.resetAt) {
+      aiRateBuckets.set(bucketKey, { count: 1, resetAt: now + 60_000 });
+    } else if (bucket.count >= 20) {
+      return reply.code(429).send({ error: "请求过于频繁，请稍后再试" });
+    } else {
+      bucket.count += 1;
+    }
+
+    const apiKey = options?.vlmApiKey ?? process.env.VLM_API_KEY ?? "";
+    const baseUrl = (
+      options?.vlmBaseUrl ??
+      process.env.VLM_BASE_URL ??
+      "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    ).replace(/\/+$/, "");
+    const model = options?.vlmModel ?? process.env.VLM_MODEL ?? "qwen-vl-max-latest";
+    if (!apiKey) {
+      return reply.code(503).send({ error: "服务端未配置 VLM_API_KEY，请在客户端配置本地 BYOK 或使用本地极速模式" });
+    }
+
+    const startedAt = Date.now();
+    const membersJson = JSON.stringify(input.workspaceContext.members);
+    const projectsJson = JSON.stringify(input.workspaceContext.projects);
+    const systemPrompt = [
+      "你是 FastFlow 轻量团队账本的多模态票据与模糊口语记账解析器。",
+      `今天日期：${input.workspaceContext.todayDate}；当前成员：${input.workspaceContext.currentMember.name} (${input.workspaceContext.currentMember.id})。`,
+      `成员列表：${membersJson}`,
+      `项目列表：${projectsJson}`,
+      '仅输出纯 JSON {"bills":[...]}。',
+    ].join("\n");
+
+    const userParts: unknown[] = [
+      { type: "text", text: input.text.trim() || "请识别票据截图并输出结构化账单 JSON。" },
+      ...input.images.map((url) => ({ type: "image_url", image_url: { url } })),
+    ];
+
+    const fetchFn = options?.fetchImpl ?? globalThis.fetch;
+    const upstream = await fetchFn(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userParts },
+        ],
+      }),
+    });
+    if (!upstream.ok) {
+      return reply.code(502).send({ error: `上游视觉模型服务返回 ${upstream.status}` });
+    }
+    const payload = (await upstream.json()) as { choices?: { message?: { content?: string } }[] };
+    const content = payload.choices?.[0]?.message?.content ?? "";
+    const fenced = content.trim().match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const parsed = JSON.parse(fenced?.[1]?.trim() ?? content.trim()) as { bills?: unknown[] };
+    if (!parsed || !Array.isArray(parsed.bills)) {
+      return reply.code(502).send({ error: "视觉模型输出缺少 bills 数组" });
+    }
+    return {
+      bills: parsed.bills,
+      model,
+      latencyMs: Math.max(1, Date.now() - startedAt),
+    };
+  });
+
   return app;
 }

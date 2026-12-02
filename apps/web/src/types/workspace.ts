@@ -1,3 +1,4 @@
+import type { AiEnhancementConfig, StagingBillDraft } from "@fastflow/ai";
 import {
   CANONICAL_REIMBURSEMENT_LABELS,
   type BillFlowType,
@@ -118,6 +119,8 @@ export interface WorkspaceMetaStore {
   templates?: TaskTemplate[];
   budgetConfig?: FinanceBudgetConfig;
   demoRole?: WorkspaceFinanceRole;
+  aiConfig?: AiEnhancementConfig;
+  stagingBills?: StagingBillDraft[];
 }
 
 export type InspectorSelection =

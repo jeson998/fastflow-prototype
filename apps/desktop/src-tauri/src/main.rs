@@ -161,7 +161,20 @@ fn open_database(path: &Path) -> Result<Connection, String> {
                  id TEXT PRIMARY KEY,
                  payload TEXT NOT NULL,
                  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS fastflow_receipts (
+                 id TEXT PRIMARY KEY,
+                 bill_id TEXT,
+                 sha256 TEXT NOT NULL,
+                 mime TEXT NOT NULL,
+                 size_bytes INTEGER NOT NULL,
+                 thumb_data_url TEXT NOT NULL,
+                 local_path TEXT,
+                 remote_url TEXT,
+                 created_at TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_fastflow_receipts_sha256
+                 ON fastflow_receipts (sha256);",
         )
         .map_err(|error| error.to_string())?;
     Ok(connection)
@@ -768,6 +781,48 @@ fn panel_set_auto_hide_on_blur(app: AppHandle, enabled: bool) -> Result<bool, St
     Ok(enabled)
 }
 
+fn validate_receipt_sha256(sha256: &str) -> Result<(), String> {
+    if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("无效的凭证 SHA-256 摘要".to_string());
+    }
+    Ok(())
+}
+
+fn save_receipt_blob_inner(app_data_dir: &Path, sha256: &str, bytes: &[u8]) -> Result<String, String> {
+    validate_receipt_sha256(sha256)?;
+    if bytes.is_empty() || bytes.len() > 15 * 1024 * 1024 {
+        return Err("凭证文件大小不合法（需在 1B ~ 15MB 之间）".to_string());
+    }
+    let dir = app_data_dir.join("receipts");
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let path = dir.join(format!("{}.webp", sha256.to_ascii_lowercase()));
+    if !path.exists() {
+        fs::write(&path, bytes).map_err(|error| error.to_string())?;
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn read_receipt_blob_inner(app_data_dir: &Path, sha256: &str) -> Result<Option<Vec<u8>>, String> {
+    validate_receipt_sha256(sha256)?;
+    let path = app_data_dir
+        .join("receipts")
+        .join(format!("{}.webp", sha256.to_ascii_lowercase()));
+    if !path.exists() {
+        return Ok(None);
+    }
+    fs::read(&path).map(Some).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn save_receipt_blob(sha256: String, bytes: Vec<u8>, state: State<'_, AppState>) -> Result<String, String> {
+    save_receipt_blob_inner(&state.app_data_dir, &sha256, &bytes)
+}
+
+#[tauri::command]
+fn read_receipt_blob(sha256: String, state: State<'_, AppState>) -> Result<Option<Vec<u8>>, String> {
+    read_receipt_blob_inner(&state.app_data_dir, &sha256)
+}
+
 #[tauri::command]
 fn read_dropped_image_file(path: String) -> Result<DroppedImagePayload, String> {
     let file_path = Path::new(&path);
@@ -1238,7 +1293,9 @@ fn main() {
             capture_show,
             capture_hide,
             capture_dispatch_to_panel,
-            read_dropped_image_file
+            read_dropped_image_file,
+            save_receipt_blob,
+            read_receipt_blob
         ])
         .run(tauri::generate_context!())
         .expect("error while running FastFlow");

@@ -3,7 +3,7 @@ import type { AuthSession, RemoteChangeApplier, SyncChange, SyncCursorStore } fr
 import { IndexedDbBillRepository, IndexedDbNoteRepository, IndexedDbTaskRepository } from "./indexeddb-repositories";
 
 const DATABASE_NAME = "fastflow";
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
 const SESSION_KEY = "auth-session-v1";
 const BUDGET_CONFIG_KEY = "finance-budgets-v1";
 const CURSOR_PREFIX = "sync-cursor:";
@@ -30,7 +30,17 @@ function transactionAsPromise(transaction: IDBTransaction): Promise<void> {
 }
 
 async function openDatabase(): Promise<IDBDatabase> {
-  return requestAsPromise(globalThis.indexedDB.open(DATABASE_NAME, DATABASE_VERSION));
+  const request = globalThis.indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+  request.onupgradeneeded = () => {
+    const database = request.result;
+    for (const store of ["tasks", "notes", "bills", "outbox", "meta"]) {
+      if (!database.objectStoreNames.contains(store)) database.createObjectStore(store, { keyPath: "id" });
+    }
+    if (!database.objectStoreNames.contains("receipt_blobs")) {
+      database.createObjectStore("receipt_blobs", { keyPath: "sha256" });
+    }
+  };
+  return requestAsPromise(request);
 }
 
 export class IndexedDbKeyValueStore {

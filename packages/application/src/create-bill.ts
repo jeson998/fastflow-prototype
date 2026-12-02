@@ -47,6 +47,7 @@ export async function createBill(
     ...(input.approvedAt !== undefined ? { approvedAt: input.approvedAt } : {}),
     ...(input.paidAt !== undefined ? { paidAt: input.paidAt } : {}),
     ...(input.reconciledAt !== undefined ? { reconciledAt: input.reconciledAt } : {}),
+    ...(input.receipts !== undefined ? { receipts: input.receipts } : {}),
   };
   await dependencies.billRepository.save(bill);
   return bill;

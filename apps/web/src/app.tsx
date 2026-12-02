@@ -1,4 +1,11 @@
-import { parseCapture, type CaptureResult } from "@fastflow/ai";
+import {
+  DEFAULT_AI_CONFIG,
+  parseCapture,
+  parseLedgerWithHybridEngine,
+  type AiEnhancementConfig,
+  type CaptureResult,
+  type StagingBillDraft,
+} from "@fastflow/ai";
 import { createBill, createNote, createTask } from "@fastflow/application";
 import {
   DEFAULT_FINANCE_BUDGETS,
@@ -40,15 +47,18 @@ import {
   listenCaptureDispatch,
   listenPanelCommand,
   listenPanelStateChanged,
+  listenTauriDragDrop,
   panelHide,
   panelSetAutoHideOnBlur,
   panelSetBlurLock,
   panelSetSizeGroup,
   panelSyncState,
   panelTogglePin,
+  readDroppedImageFile,
   type SyncIndicatorState,
   type ThemePreference,
 } from "./bridge/tauri";
+import { BillStagingModal } from "./components/BillStagingModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { ContextInspector } from "./components/ContextInspector";
 import { Dock } from "./components/Dock";
@@ -86,12 +96,14 @@ import {
   DEMO_MONTH,
   DEMO_TODAY,
   diffDays,
+  formatMoney,
   formatMonthLabel,
   formatQuarterLabel,
   resolveDueTextToDate,
   shiftMonth,
   shiftQuarter,
 } from "./utils/format";
+import { processAndStoreReceiptImage } from "./utils/receipt-media";
 
 const THEME_STORAGE_KEY = "fastflow.theme.v1";
 const HOST_STORAGE_KEY = "fastflow.host.v1";
@@ -342,6 +354,8 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [quickBillOpen, setQuickBillOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [stagingModalDrafts, setStagingModalDrafts] = useState<StagingBillDraft[]>([]);
+  const [stagingModalNotice, setStagingModalNotice] = useState("");
   const [undoToast, setUndoToast] = useState<string | null>(null);
 
   const [captureText, setCaptureText] = useState("");
@@ -558,11 +572,10 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       if (payload.kind === "capture-text") {
         void submitCaptureDirect(payload.text, payload.overrideKind ?? "auto");
       } else if (payload.kind === "capture-images") {
-        setView("ledger");
-        if (payload.text) {
-          setCaptureText(payload.text);
-        }
-        showToast(`已收到 ${payload.images.length} 张票据图片，正在准备确认预览`);
+        void openStagingForLedgerInput({
+          text: payload.text,
+          dataUrls: payload.images.map((img) => img.dataUrl),
+        });
       } else if (payload.kind === "open-search") {
         setCommandOpen(true);
       } else if (payload.kind === "select-view") {
@@ -596,6 +609,85 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   useEffect(() => {
     void loadWorkspace().catch(() => setCaptureError("本地存储初始化失败，请检查浏览器权限"));
   }, []);
+
+  // Global receipt paste + native Tauri drag-drop listener (always available across all views!)
+  useEffect(() => {
+    function handleWindowPaste(event: ClipboardEvent) {
+      if (spotlightOpen) return;
+      const items = event.clipboardData?.items;
+      if (!items) return;
+      const files: File[] = [];
+      for (const item of Array.from(items)) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length > 0) {
+        event.preventDefault();
+        void openStagingForLedgerInput({ text: captureText, files });
+      }
+    }
+
+    function handleWindowDragOver(event: DragEvent) {
+      if (event.dataTransfer?.types?.includes("Files")) {
+        event.preventDefault();
+      }
+    }
+
+    function handleWindowDrop(event: DragEvent) {
+      if (spotlightOpen) return;
+      const files = Array.from(event.dataTransfer?.files ?? []).filter((f) => f.type.startsWith("image/"));
+      if (files.length > 0) {
+        event.preventDefault();
+        void openStagingForLedgerInput({ text: captureText, files });
+      }
+    }
+
+    window.addEventListener("paste", handleWindowPaste);
+    window.addEventListener("dragover", handleWindowDragOver);
+    window.addEventListener("drop", handleWindowDrop);
+
+    let active = true;
+    let unlistenDrop: (() => void) | null = null;
+    if (isNativePanel) {
+      void listenTauriDragDrop((paths) => {
+        if (!active) return;
+        void (async () => {
+          const dataUrls: string[] = [];
+          for (const p of paths.slice(0, 5)) {
+            try {
+              const payload = await readDroppedImageFile(p);
+              if (payload) {
+                const uint8 = new Uint8Array(payload.bytes);
+                let bin = "";
+                for (let i = 0; i < uint8.length; i += 0x8000) {
+                  bin += String.fromCharCode(...uint8.subarray(i, i + 0x8000));
+                }
+                dataUrls.push(`data:${payload.mime};base64,${btoa(bin)}`);
+              }
+            } catch {
+              /* ignore non-image dropped files */
+            }
+          }
+          if (dataUrls.length > 0) {
+            await openStagingForLedgerInput({ text: captureText, dataUrls });
+          }
+        })();
+      }).then((dispose) => {
+        if (active) unlistenDrop = dispose;
+        else dispose();
+      });
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener("paste", handleWindowPaste);
+      window.removeEventListener("dragover", handleWindowDragOver);
+      window.removeEventListener("drop", handleWindowDrop);
+      if (unlistenDrop) unlistenDrop();
+    };
+  }, [captureText, isNativePanel, spotlightOpen]);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -632,7 +724,10 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       }
 
       if (event.key === "Escape") {
-        if (spotlightOpen) {
+        if (stagingModalDrafts.length > 0) {
+          setStagingModalDrafts([]);
+          setStagingModalNotice("");
+        } else if (spotlightOpen) {
           setSpotlightOpen(false);
         } else if (commandOpen) {
           setCommandOpen(false);
@@ -674,6 +769,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     quickBillOpen,
     selection,
     spotlightOpen,
+    stagingModalDrafts.length,
     syncOpen,
     templatesOpen,
   ]);
@@ -761,13 +857,189 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     return matched?.id ?? "me";
   }
 
-  const parsedCapture = useMemo(() => parseCapture(captureText), [captureText]);
+  const captureContext = useMemo(
+    () => ({
+      todayDate: DEMO_TODAY,
+      members: meta.members,
+      projects: meta.projects,
+    }),
+    [meta.members, meta.projects],
+  );
+
+  const parsedCapture = useMemo(() => parseCapture(captureText, captureContext), [captureText, captureContext]);
+
+  async function openStagingForLedgerInput(params: { text?: string; files?: FileList | File[]; dataUrls?: string[] }) {
+    if (!canCreateBill(activeRole)) {
+      setCaptureError("当前为只读角色（Viewer），无法新增财务流水");
+      return;
+    }
+    const processedImages: { dataUrl: string; attachment: NonNullable<Bill["receipts"]>[number] }[] = [];
+    const fileList = params.files ? Array.from(params.files).filter((f) => f.type.startsWith("image/")) : [];
+    for (const file of fileList.slice(0, 5)) {
+      try {
+        const res = await processAndStoreReceiptImage(file);
+        processedImages.push({ dataUrl: res.archiveDataUrl, attachment: res.attachment });
+      } catch {
+        /* skip unreadable file */
+      }
+    }
+    for (const url of (params.dataUrls ?? []).slice(0, 5 - processedImages.length)) {
+      try {
+        const res = await processAndStoreReceiptImage(url);
+        processedImages.push({ dataUrl: res.archiveDataUrl, attachment: res.attachment });
+      } catch {
+        /* skip unreadable image */
+      }
+    }
+
+    const activeAiConfig = metaRef.current.aiConfig ?? DEFAULT_AI_CONFIG;
+    if (activeAiConfig.enabled && processedImages.length > 0) {
+      showToast("正在识别票据并生成待确认预览…");
+    }
+
+    const result = await parseLedgerWithHybridEngine(
+      {
+        text: params.text ?? "",
+        images: processedImages,
+      },
+      {
+        todayDate: DEMO_TODAY,
+        currentMemberId: currentMember.id,
+        currentMemberName: currentMember.name,
+        defaultScope: activeRole === "member" ? "personal" : ledgerScope,
+        members: metaRef.current.members,
+        projects: metaRef.current.projects,
+        existingBills: billsRef.current,
+        serverApiUrl: apiUrlRef.current,
+        authToken: sessionRef.current?.token ?? null,
+      },
+      activeAiConfig,
+    );
+
+    setStagingModalDrafts(result.drafts);
+    setStagingModalNotice(result.notice ?? "");
+    setCaptureText("");
+    setCaptureOverride("auto");
+    setCaptureError("");
+    setPanelOpen(true);
+  }
+
+  async function commitStagingDrafts(draftsToCommit: StagingBillDraft[]) {
+    if (draftsToCommit.length === 0) return;
+    if (!canCreateBill(activeRole)) {
+      throw new Error("当前为只读角色（Viewer），无法新增财务流水");
+    }
+    const beforeBills = cloneBills(billsRef.current);
+    const beforeBillExtras = cloneBillExtras(metaRef.current.billExtras);
+    const nextExtras = cloneBillExtras(beforeBillExtras);
+    const createdList: Bill[] = [];
+    const committedIds = new Set(draftsToCommit.map((d) => d.id));
+
+    for (const draft of draftsToCommit) {
+      if (draft.amount === null || !Number.isFinite(draft.amount) || draft.amount <= 0) {
+        throw new Error(`「${draft.title}」缺少有效金额`);
+      }
+      const direction = draft.flowType === "income" ? "in" : "out";
+      const isReimb = draft.flowType === "reimbursement";
+      const status: ReimbursementStatus = isReimb ? "pending_approval" : "none";
+      const payerId = activeRole === "member" ? currentMember.id : (draft.payerId ?? currentMember.id);
+      const resolvedScope: LedgerScope =
+        activeRole === "member" && !isReimb ? "personal" : draft.projectId ? "project" : draft.scope;
+      const created = await createBill(
+        {
+          title: draft.title.trim() || `${draft.category}流水`,
+          amount: Math.round(draft.amount * 100) / 100,
+          direction,
+          flowType: draft.flowType,
+          category: draft.category,
+          projectId: draft.flowType === "transfer" ? null : draft.projectId,
+          ownerId: payerId,
+          date: draft.occurredOn || DEMO_TODAY,
+          occurredOn: draft.occurredOn || DEMO_TODAY,
+          scope: resolvedScope,
+          account: draft.account || (isReimb ? "个人垫付" : "对公账户"),
+          targetAccount: draft.flowType === "transfer" ? (draft.targetAccount ?? "支付宝") : undefined,
+          reimbursementStatus: status,
+          invoiceNo: draft.invoiceNo || undefined,
+          receiptNote: draft.receiptNote,
+          payerId,
+          receipts: draft.receipts.length > 0 ? draft.receipts : undefined,
+        },
+        {
+          billRepository,
+          idGenerator: { next: createId },
+          clock: { now: () => new Date() },
+          deviceId: sessionRef.current?.deviceId ?? null,
+        },
+      );
+      const extra: BillExtra = {
+        scope: resolvedScope,
+        flowType: draft.flowType,
+        account: created.account,
+        targetAccount: created.targetAccount,
+        reimbursementStatus: status,
+        invoiceNo: created.invoiceNo,
+        receiptNote: draft.receiptNote,
+        payerId,
+      };
+      const bill: Bill = {
+        ...attachBillExtra(created, extra),
+        ...(draft.receipts.length > 0 ? { receipts: draft.receipts } : {}),
+        updatedAt: created.createdAt,
+      };
+      await billRepository.save(bill);
+      await enqueueChange("bill", bill, { triggerSync: false });
+      nextExtras[bill.id] = extra;
+      createdList.push(bill);
+    }
+
+    const nextBills = [...createdList, ...beforeBills];
+    setBills(nextBills);
+    billsRef.current = nextBills;
+    updateMeta((prev) => ({
+      ...prev,
+      billExtras: nextExtras,
+      stagingBills: (prev.stagingBills ?? []).filter((d) => !committedIds.has(d.id)),
+    }));
+    setStagingModalDrafts((prev) => prev.filter((d) => !committedIds.has(d.id)));
+    void synchronize();
+
+    const firstBill = createdList[0];
+    pushUndoHistory({
+      kind: "bills",
+      label:
+        createdList.length === 1 && firstBill
+          ? `已入账 ${formatMoney(firstBill.amount)}「${firstBill.title.slice(0, 12)}」`
+          : `已批量入账 ${createdList.length} 笔流水`,
+      beforeBills,
+      beforeBillExtras,
+      afterBills: cloneBills(nextBills),
+      afterBillExtras: cloneBillExtras(nextExtras),
+    });
+  }
+
+  function handleSaveDraftsToStagingBox(draftsToStage: StagingBillDraft[]) {
+    if (draftsToStage.length === 0) return;
+    updateMeta((prev) => {
+      const existing = prev.stagingBills ?? [];
+      const incomingMap = new Map(draftsToStage.map((d) => [d.id, d]));
+      const merged = [...draftsToStage, ...existing.filter((item) => !incomingMap.has(item.id))];
+      return { ...prev, stagingBills: merged };
+    });
+    setStagingModalDrafts([]);
+    setStagingModalNotice("");
+    showToast(`已暂存 ${draftsToStage.length} 笔至待确认箱（不计入正式收支）`);
+  }
 
   async function submitCaptureDirect(rawText: string, override: CaptureOverride = "auto") {
     setCaptureError("");
     const trimmed = rawText.trim();
     if (!trimmed) return;
-    const parsed = parseCapture(trimmed);
+    const parsed = parseCapture(trimmed, {
+      todayDate: DEMO_TODAY,
+      members: metaRef.current.members,
+      projects: metaRef.current.projects,
+    });
     if (!parsed) return;
 
     if (parsed.kind === "command") {
@@ -795,13 +1067,13 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       deviceId: sessionRef.current?.deviceId ?? null,
     };
 
-    const createOne = async (item: CaptureResult, forcedKind?: "task" | "note" | "bill") => {
-      const targetKind = forcedKind ?? (item.kind === "bill" || item.kind === "note" ? item.kind : "task");
-      const projectId = resolveProjectId(item.projectQuery);
-      const memberId = resolveMemberId(item.assigneeQuery);
+    const createOneNonBill = async (item: CaptureResult, forcedKind?: "task" | "note") => {
+      const targetKind = forcedKind ?? (item.kind === "note" ? "note" : "task");
+      const projectId = item.matchedProjectId ?? resolveProjectId(item.projectQuery);
+      const memberId = item.matchedMemberId ?? resolveMemberId(item.assigneeQuery);
 
       if (targetKind === "task") {
-        const dueDate = resolveDueTextToDate(item.dueText);
+        const dueDate = item.resolvedDate ?? resolveDueTextToDate(item.dueText);
         const startDate = item.startDateText ? resolveDueTextToDate(item.startDateText) : DEMO_TODAY;
         const created = await createTask(
           {
@@ -841,7 +1113,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         }));
         await enqueueChange("task", task, { triggerSync: false });
         showToast(`已创建待办「${task.title.slice(0, 14)}」`);
-      } else if (targetKind === "note") {
+      } else {
         const note = await createNote(
           { content: item.title || trimmed, tags: item.tags },
           { noteRepository, ...common },
@@ -849,79 +1121,35 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         setNotes((prev) => [note, ...prev]);
         await enqueueChange("note", note, { triggerSync: false });
         showToast("已记录至闪念箱");
-      } else {
-        if (!canCreateBill(activeRole)) {
-          throw new Error("当前为只读角色（Viewer），无法新增财务流水");
-        }
-        const amountValue = item.amount ?? 0;
-        if (amountValue <= 0) {
-          throw new Error("转为账单需要包含有效金额，例如 48.5 或 1200元");
-        }
-        const flowType =
-          item.flowType ?? (item.direction === "in" ? "income" : item.reimbursable ? "reimbursement" : "expense");
-        const isReimb = flowType === "reimbursement" || item.reimbursable;
-        const resolvedScope: LedgerScope =
-          activeRole === "member" && !isReimb
-            ? "personal"
-            : projectId
-              ? "project"
-              : (item.billScope ?? (isReimb ? "team" : ledgerScope));
-        const resolvedDate = item.dueText ? (resolveDueTextToDate(item.dueText) ?? DEMO_TODAY) : DEMO_TODAY;
-        const created = await createBill(
-          {
-            title: item.title || trimmed,
-            amount: amountValue,
-            direction: item.direction ?? (flowType === "income" ? "in" : "out"),
-            flowType,
-            category: item.category ?? undefined,
-            projectId: flowType === "transfer" ? null : projectId,
-            ownerId: memberId,
-            date: resolvedDate,
-            occurredOn: resolvedDate,
-            scope: resolvedScope,
-            account: item.account ?? (isReimb ? "个人垫付" : "对公账户"),
-            targetAccount: flowType === "transfer" ? (item.targetAccount ?? "支付宝") : undefined,
-            reimbursementStatus: isReimb ? "pending_approval" : "none",
-            invoiceNo: item.invoiceNo ?? undefined,
-            receiptNote: isReimb ? "快速捕获标记为待报销" : "",
-            payerId: memberId,
-          },
-          { billRepository, ...common },
-        );
-        const extra: BillExtra = {
-          scope: resolvedScope,
-          flowType,
-          account: created.account,
-          targetAccount: created.targetAccount,
-          reimbursementStatus: isReimb ? "pending_approval" : "none",
-          invoiceNo: created.invoiceNo,
-          receiptNote: isReimb ? "快速捕获标记为待报销" : "",
-          payerId: memberId,
-        };
-        const bill: Bill = { ...attachBillExtra(created, extra), updatedAt: created.createdAt };
-        await billRepository.save(bill);
-        setBills((prev) => [bill, ...prev]);
-        updateMeta((prev) => ({
-          ...prev,
-          billExtras: {
-            ...prev.billExtras,
-            [bill.id]: extra,
-          },
-        }));
-        await enqueueChange("bill", bill, { triggerSync: false });
-        showToast(`已记账 ${bill.title}`);
       }
     };
 
     try {
       if (parsed.kind === "mixed" && override === "auto") {
+        const billParts: CaptureResult[] = [];
+        let nonBillCount = 0;
         for (const component of parsed.components) {
-          await createOne(component);
+          if (component.kind === "bill") {
+            billParts.push(component);
+          } else {
+            await createOneNonBill(component);
+            nonBillCount += 1;
+          }
         }
-        showToast(`已批量创建 ${parsed.components.length} 条记录`);
+        if (billParts.length > 0) {
+          await openStagingForLedgerInput({ text: billParts.map((b) => b.rawText).join("；") });
+        } else if (nonBillCount > 0) {
+          showToast(`已批量创建 ${nonBillCount} 条记录`);
+        }
       } else {
-        const forced = override === "auto" ? undefined : override;
-        await createOne(parsed, forced);
+        const targetKind =
+          override !== "auto" ? override : parsed.kind === "bill" ? "bill" : parsed.kind === "note" ? "note" : "task";
+        // IRON RULE: Every bill capture MUST go through Staging Confirmation Card first!
+        if (targetKind === "bill") {
+          await openStagingForLedgerInput({ text: trimmed });
+          return;
+        }
+        await createOneNonBill(parsed, targetKind);
       }
       setCaptureText("");
       setCaptureOverride("auto");
@@ -1920,6 +2148,10 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     showToast("已保存团队与项目预算配置");
   }
 
+  function handleAiConfigChange(next: AiEnhancementConfig) {
+    updateMeta((prev) => ({ ...prev, aiConfig: next }));
+  }
+
   function handleDemoRoleChange(nextRole: WorkspaceFinanceRole) {
     updateMeta((prev) => ({ ...prev, demoRole: nextRole }));
     showToast(`已切换财务权限视图：${nextRole.toUpperCase()}`);
@@ -2268,6 +2500,8 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
   const activeTaskCount = useMemo(() => tasks.filter((item) => !item.completed).length, [tasks]);
   const inboxNoteCount = useMemo(() => notes.filter((item) => item.status === "inbox").length, [notes]);
+  const savedStagingBills = meta.stagingBills ?? [];
+  const activeAiConfig = meta.aiConfig ?? DEFAULT_AI_CONFIG;
   const pendingReimburseCount = useMemo(
     () =>
       bills.filter((bill) =>
@@ -2275,6 +2509,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       ).length,
     [bills, meta.billExtras],
   );
+  const totalPendingLedgerCount = pendingReimburseCount + savedStagingBills.length;
 
   useEffect(() => {
     if (!isNativePanel) return;
@@ -2284,9 +2519,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       pinned,
       syncConnected: Boolean(session),
       syncState,
-      pendingLedgerCount: pendingReimburseCount,
+      pendingLedgerCount: totalPendingLedgerCount,
     });
-  }, [isNativePanel, view, theme, themePreference, pinned, session, syncState, pendingReimburseCount]);
+  }, [isNativePanel, view, theme, themePreference, pinned, session, syncState, totalPendingLedgerCount]);
   const currentMember = meta.members[0] ?? DEFAULT_MEMBERS[0]!;
   const syncedWorkspace = useMemo(
     () => (session ? (workspaces.find((ws) => ws.id === session.workspaceId) ?? null) : null),
@@ -2674,7 +2909,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               syncOpen={syncOpen}
               taskCount={activeTaskCount}
               noteCount={inboxNoteCount}
-              pendingLedgerCount={pendingReimburseCount}
+              pendingLedgerCount={totalPendingLedgerCount}
               onQuickCapture={() => setSpotlightOpen((prev) => !prev)}
               onSelectView={handleSelectView}
               onToggleSidebar={() => setSidebarExpanded((prev) => !prev)}
@@ -2690,6 +2925,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               autoHideOnBlur={autoHideOnBlur}
               activeRole={activeRole}
               isServerRoleLocked={isServerRoleLocked}
+              aiConfig={activeAiConfig}
               session={session}
               syncState={syncState}
               syncStatus={syncStatus}
@@ -2710,6 +2946,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               onToggleTheme={() => setThemePreference(theme === "light" ? "dark" : "light")}
               onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
               onRoleChange={handleDemoRoleChange}
+              onAiConfigChange={handleAiConfigChange}
               onApiUrlChange={handleApiUrlChange}
               onTestConnection={() => void handleTestConnection()}
               onSwitchWorkspace={(workspaceId) => void handleSwitchWorkspace(workspaceId)}
@@ -2764,6 +3001,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
             }}
             onOverrideChange={setCaptureOverride}
             onSubmit={(event) => void handleCaptureSubmit(event)}
+            onAttachImages={(files) => void openStagingForLedgerInput({ text: captureText, files })}
             onOpenCommand={() => setCommandOpen(true)}
             onTogglePin={() => {
               void panelTogglePin().then((next) => {
@@ -2786,6 +3024,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                 autoHideOnBlur={autoHideOnBlur}
                 activeRole={activeRole}
                 isServerRoleLocked={isServerRoleLocked}
+                aiConfig={activeAiConfig}
                 session={session}
                 syncState={syncState}
                 syncStatus={syncStatus}
@@ -2810,6 +3049,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                   void panelSetAutoHideOnBlur(next);
                 }}
                 onRoleChange={handleDemoRoleChange}
+                onAiConfigChange={handleAiConfigChange}
                 onApiUrlChange={handleApiUrlChange}
                 onTestConnection={() => void handleTestConnection()}
                 onSwitchWorkspace={(workspaceId) => void handleSwitchWorkspace(workspaceId)}
@@ -2903,6 +3143,39 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                   mainTab={ledgerMainTab}
                   typeFilter={ledgerTypeFilter}
                   selectedBillId={selection?.type === "bill" ? selection.id : null}
+                  stagingCount={savedStagingBills.length}
+                  stagingSlot={
+                    savedStagingBills.length > 0 ? (
+                      <div className="ff-staging-inbox-banner" role="region" aria-label="待确认账单暂存箱">
+                        <div className="ff-staging-inbox-left">
+                          <span className="ff-flow-rule-inline" aria-hidden="true" />
+                          <span>
+                            待确认草稿 <strong className="ff-mono">{savedStagingBills.length}</strong> 笔
+                          </span>
+                          <span className="ff-muted-text">尚未计入正式收支与项目盈亏</span>
+                        </div>
+                        <div className="ff-staging-inbox-actions">
+                          <button
+                            type="button"
+                            className="ff-btn-primary ff-btn-xs"
+                            onClick={() => {
+                              setStagingModalDrafts(savedStagingBills);
+                              setStagingModalNotice("");
+                            }}
+                          >
+                            核对并入账
+                          </button>
+                          <button
+                            type="button"
+                            className="ff-btn-ghost ff-btn-xs"
+                            onClick={() => updateMeta((prev) => ({ ...prev, stagingBills: [] }))}
+                          >
+                            清空草稿
+                          </button>
+                        </div>
+                      </div>
+                    ) : null
+                  }
                   onScopeChange={setLedgerScope}
                   onScopeProjectChange={setLedgerProjectId}
                   onMonthChange={setLedgerMonth}
@@ -2912,6 +3185,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                       prev?.type === "bill" && prev.id === billId ? null : { type: "bill", id: billId },
                     )
                   }
+                  onAttachReceiptImages={(files) => void openStagingForLedgerInput({ files })}
                   onExportCsv={handleExportCsv}
                   onAdvanceReimbursement={(billId, nextStatus, note) =>
                     void advanceReimbursement(billId, nextStatus, note)
@@ -3036,13 +3310,47 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         >
           <SpotlightCaptureBar
             onClose={() => setSpotlightOpen(false)}
-            onSubmitPayload={async ({ text, overrideKind }) => {
-              await submitCaptureDirect(text, overrideKind);
+            onSubmitPayload={async ({ text, overrideKind, images }) => {
               setSpotlightOpen(false);
+              if (images.length > 0) {
+                await openStagingForLedgerInput({
+                  text,
+                  dataUrls: images.map((img) => img.dataUrl),
+                });
+              } else {
+                await submitCaptureDirect(text, overrideKind);
+              }
             }}
           />
         </div>
       ) : null}
+
+      <BillStagingModal
+        open={stagingModalDrafts.length > 0}
+        drafts={stagingModalDrafts}
+        notice={stagingModalNotice}
+        projects={meta.projects}
+        members={meta.members}
+        currentMemberId={currentMember.id}
+        role={activeRole}
+        onClose={() => {
+          setStagingModalDrafts([]);
+          setStagingModalNotice("");
+        }}
+        onUpdateDraft={(draftId, patch) => {
+          setStagingModalDrafts((prev) => prev.map((d) => (d.id === draftId ? { ...d, ...patch } : d)));
+        }}
+        onConfirmDraft={(draft) => commitStagingDrafts([draft])}
+        onConfirmAll={(list) => commitStagingDrafts(list)}
+        onSaveToStagingBox={handleSaveDraftsToStagingBox}
+        onDiscardDraft={(draftId) => {
+          setStagingModalDrafts((prev) => prev.filter((d) => d.id !== draftId));
+          updateMeta((prev) => ({
+            ...prev,
+            stagingBills: (prev.stagingBills ?? []).filter((d) => d.id !== draftId),
+          }));
+        }}
+      />
 
       <QuickBillModal
         open={quickBillOpen}
@@ -3054,6 +3362,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         members={meta.members}
         onClose={() => setQuickBillOpen(false)}
         onSubmit={(payload) => void handleQuickBillCreate(payload)}
+        onAttachReceiptImages={(files) => void openStagingForLedgerInput({ files })}
       />
     </div>
   );

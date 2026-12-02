@@ -182,6 +182,14 @@ export function readDroppedImageFile(path: string): Promise<DroppedImagePayload 
   return invokeTauri<DroppedImagePayload>("read_dropped_image_file", { path });
 }
 
+export function saveReceiptBlob(sha256: string, bytes: number[]): Promise<string | null> {
+  return invokeTauri<string>("save_receipt_blob", { sha256, bytes });
+}
+
+export function readReceiptBlob(sha256: string): Promise<number[] | null> {
+  return invokeTauri<number[] | null>("read_receipt_blob", { sha256 });
+}
+
 export function panelSetSizeGroup(group: "workspace" | "kanban"): Promise<unknown> {
   return invokeTauri("panel_set_size_group", { group });
 }

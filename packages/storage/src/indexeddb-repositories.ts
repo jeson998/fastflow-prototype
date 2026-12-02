@@ -4,7 +4,7 @@ import type { OutboxRepository } from "@fastflow/sync";
 import type { OutboxItem, SyncChange } from "@fastflow/sync";
 
 const DATABASE_NAME = "fastflow";
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
 const MIGRATION_KEY = "legacy-local-storage-v1";
 const LEGACY_KEYS = {
   tasks: "fastflow.tasks.v1",
@@ -14,6 +14,16 @@ const LEGACY_KEYS = {
 
 type StoreName = keyof typeof LEGACY_KEYS;
 type DatabaseStoreName = StoreName | "outbox" | "meta";
+
+export interface ReceiptBlobRecord {
+  sha256: string;
+  mime: string;
+  dataUrl: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
+  createdAt: string;
+}
 
 function requestAsPromise<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -36,6 +46,9 @@ async function openDatabase(): Promise<IDBDatabase> {
     const database = request.result;
     for (const store of ["tasks", "notes", "bills", "outbox", "meta"]) {
       if (!database.objectStoreNames.contains(store)) database.createObjectStore(store, { keyPath: "id" });
+    }
+    if (!database.objectStoreNames.contains("receipt_blobs")) {
+      database.createObjectStore("receipt_blobs", { keyPath: "sha256" });
     }
   };
   return requestAsPromise(request);
@@ -201,5 +214,41 @@ export class IndexedDbOutboxRepository extends IndexedDbCollectionRepository<Out
   async markFailed(id: string, message: string): Promise<void> {
     const item = await this.getById(id);
     if (item) await this.save({ ...item, attempts: item.attempts + 1, lastError: message });
+  }
+}
+
+export class IndexedDbReceiptBlobStore {
+  async put(record: ReceiptBlobRecord): Promise<void> {
+    const database = await openDatabase();
+    try {
+      const transaction = database.transaction("receipt_blobs", "readwrite");
+      transaction.objectStore("receipt_blobs").put(record);
+      await transactionAsPromise(transaction);
+    } finally {
+      database.close();
+    }
+  }
+
+  async get(sha256: string): Promise<ReceiptBlobRecord | null> {
+    const database = await openDatabase();
+    try {
+      const transaction = database.transaction("receipt_blobs", "readonly");
+      const record = await requestAsPromise(transaction.objectStore("receipt_blobs").get(sha256));
+      await transactionAsPromise(transaction);
+      return (record as ReceiptBlobRecord | undefined) ?? null;
+    } finally {
+      database.close();
+    }
+  }
+
+  async remove(sha256: string): Promise<void> {
+    const database = await openDatabase();
+    try {
+      const transaction = database.transaction("receipt_blobs", "readwrite");
+      transaction.objectStore("receipt_blobs").delete(sha256);
+      await transactionAsPromise(transaction);
+    } finally {
+      database.close();
+    }
   }
 }

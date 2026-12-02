@@ -1,6 +1,34 @@
 import type { BillDirection, BillFlowType, BillScope, TaskPriority, TaskRecurrence } from "@fastflow/domain";
 
 export type CaptureKind = "task" | "note" | "bill" | "mixed" | "command" | "unknown";
+
+export interface CaptureWorkspaceMemberRef {
+  id: string;
+  name: string;
+  short?: string;
+}
+
+export interface CaptureWorkspaceProjectRef {
+  id: string;
+  name: string;
+}
+
+export interface CaptureParseContext {
+  todayDate?: string;
+  members?: CaptureWorkspaceMemberRef[];
+  projects?: CaptureWorkspaceProjectRef[];
+}
+
+export interface CaptureFieldConfidence {
+  amount: number;
+  flowType: number;
+  occurredOn: number;
+  category: number;
+  projectId: number;
+  payerId: number;
+  account: number;
+}
+
 export interface CaptureCandidate {
   kind: "task" | "note" | "bill";
   title: string;
@@ -15,6 +43,12 @@ export interface CaptureResult {
   rawText: string;
   projectQuery: string | null;
   assigneeQuery: string | null;
+  matchedProjectId?: string | null;
+  matchedMemberId?: string | null;
+  unresolvedPersonMention?: string | null;
+  resolvedDate?: string | null;
+  fieldConfidence?: CaptureFieldConfidence;
+  warnings?: string[];
   priority: TaskPriority;
   startDateText: string | null;
   dueText: string | null;
@@ -178,48 +212,143 @@ function normalize(input: string): string {
     .trim();
 }
 
-function chineseNumber(value: string): number | null {
+const CN_DIGITS_MAP: Record<string, number> = {
+  "\u96f6": 0,
+  "\u3007": 0,
+  "\u4e00": 1,
+  "\u4e8c": 2,
+  "\u4e24": 2,
+  "\u4e09": 3,
+  "\u56db": 4,
+  "\u4e94": 5,
+  "\u516d": 6,
+  "\u4e03": 7,
+  "\u516b": 8,
+  "\u4e5d": 9,
+};
+
+const CN_WEEKDAY_MAP: Record<string, number> = {
+  "\u4e00": 1,
+  "\u4e8c": 2,
+  "\u4e09": 3,
+  "\u56db": 4,
+  "\u4e94": 5,
+  "\u516d": 6,
+  "\u65e5": 7,
+  "\u5929": 7,
+};
+
+function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const dt = new Date(Date.UTC(y ?? 2026, (m ?? 1) - 1, (d ?? 1) + deltaDays));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function resolveRelativeChineseDate(
+  input: string,
+  baseDate = "2026-11-28",
+): { date: string; raw: string } | null {
+  const weekMatch = input.match(
+    /(\u4e0a\u5468|\u8fd9\u5468|\u672c\u5468|\u4e0b\u5468)([\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u65e5\u5929])/,
+  );
+  if (weekMatch && weekMatch[1] && weekMatch[2]) {
+    const [y, m, d] = baseDate.split("-").map(Number);
+    const dt = new Date(Date.UTC(y ?? 2026, (m ?? 1) - 1, d ?? 1));
+    const currentDay = dt.getUTCDay() === 0 ? 7 : dt.getUTCDay(); // 1=Mon..7=Sun
+    const targetDay = CN_WEEKDAY_MAP[weekMatch[2]] ?? 1;
+    const weekShift = weekMatch[1] === "\u4e0a\u5468" ? -7 : weekMatch[1] === "\u4e0b\u5468" ? 7 : 0;
+    const delta = targetDay - currentDay + weekShift;
+    return { date: shiftIsoDate(baseDate, delta), raw: weekMatch[0] };
+  }
+  if (input.includes("\u5927\u524d\u5929")) return { date: shiftIsoDate(baseDate, -3), raw: "\u5927\u524d\u5929" };
+  if (input.includes("\u524d\u5929")) return { date: shiftIsoDate(baseDate, -2), raw: "\u524d\u5929" };
+  if (input.includes("\u6628\u5929") || input.includes("\u6628\u65e5")) {
+    const raw = input.includes("\u6628\u5929") ? "\u6628\u5929" : "\u6628\u65e5";
+    return { date: shiftIsoDate(baseDate, -1), raw };
+  }
+  if (input.includes("\u4eca\u5929") || input.includes("\u4eca\u65e5")) {
+    const raw = input.includes("\u4eca\u5929") ? "\u4eca\u5929" : "\u4eca\u65e5";
+    return { date: baseDate, raw };
+  }
+  if (input.includes("\u660e\u5929")) return { date: shiftIsoDate(baseDate, 1), raw: "\u660e\u5929" };
+  if (input.includes("\u540e\u5929")) return { date: shiftIsoDate(baseDate, 2), raw: "\u540e\u5929" };
+  return null;
+}
+
+export function chineseNumber(value: string): number | null {
+  const cleaned = value.trim();
+  if (!cleaned) return null;
+
+  // Colloquial yuan+jiao form: 两块五 -> 2.5, 三元八 -> 3.8, 十五块五 -> 15.5
+  const yuanJiao = cleaned.match(
+    /^([\u96f6\u3007\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07]+)[\u5143\u5757]([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])$/,
+  );
+  if (yuanJiao && yuanJiao[1] && yuanJiao[2]) {
+    const whole = chineseNumber(yuanJiao[1]);
+    const jiao = CN_DIGITS_MAP[yuanJiao[2]];
+    if (whole !== null && jiao !== undefined) {
+      return Math.round((whole + jiao * 0.1) * 100) / 100;
+    }
+  }
+
   if (
     !/[\u96f6\u3007\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07\u70b9]/.test(
-      value,
+      cleaned,
     )
-  )
+  ) {
     return null;
-  const digit: Record<string, number> = {
-    "\u96f6": 0,
-    "\u3007": 0,
-    "\u4e00": 1,
-    "\u4e8c": 2,
-    "\u4e24": 2,
-    "\u4e09": 3,
-    "\u56db": 4,
-    "\u4e94": 5,
-    "\u516d": 6,
-    "\u4e03": 7,
-    "\u516b": 8,
-    "\u4e5d": 9,
-  };
-  if (value.includes("\u70b9")) {
-    const pieces = value.split("\u70b9");
+  }
+
+  if (cleaned.includes("\u70b9")) {
+    const pieces = cleaned.split("\u70b9");
     const whole = pieces[0] ?? "";
     const fraction = pieces[1] ?? "";
-    return Number(`${chineseNumber(whole) ?? 0}.${[...fraction].map((char) => digit[char] ?? 0).join("")}`);
+    return Number(`${chineseNumber(whole) ?? 0}.${[...fraction].map((char) => CN_DIGITS_MAP[char] ?? 0).join("")}`);
   }
+
   let total = 0;
   let section = 0;
   let current = 0;
-  for (const char of value) {
-    if (digit[char] !== undefined) current = digit[char] ?? 0;
-    else if (char === "\u5341" || char === "\u767e" || char === "\u5343") {
-      section += (current || 1) * ({ "\u5341": 10, "\u767e": 100, "\u5343": 1000 }[char] ?? 1);
+  let lastUnit = 0;
+  let sawZero = false;
+
+  for (const char of cleaned) {
+    if (CN_DIGITS_MAP[char] !== undefined) {
+      const val = CN_DIGITS_MAP[char] ?? 0;
+      if (val === 0) {
+        sawZero = true;
+      } else {
+        current = val;
+      }
+    } else if (char === "\u5341" || char === "\u767e" || char === "\u5343") {
+      const unit = { "\u5341": 10, "\u767e": 100, "\u5343": 1000 }[char] ?? 1;
+      section += (current || 1) * unit;
       current = 0;
+      lastUnit = unit;
+      sawZero = false;
     } else if (char === "\u4e07") {
-      total += (section + current) * 10000;
+      total += (section + (current || 1)) * 10000;
       section = 0;
       current = 0;
+      lastUnit = 10000;
+      sawZero = false;
     }
   }
-  return total + section + current || null;
+
+  // Colloquial trailing-unit omission:
+  // 四百二 -> 420 (lastUnit=100, current=2, !sawZero => 2*10)
+  // 一千五 -> 1500 (lastUnit=1000, current=5, !sawZero => 5*100)
+  // 三万八 -> 38000 (lastUnit=10000, current=8, !sawZero => 8*1000)
+  // 一百零五 -> 105 (sawZero=true => ones place)
+  let tail = current;
+  if (current > 0 && !sawZero && lastUnit >= 100) {
+    tail = current * (lastUnit / 10);
+  }
+  const result = total + section + tail;
+  return result > 0 ? result : null;
 }
 
 function extractInvoiceNo(input: string): { invoiceNo: string; raw: string } | null {
@@ -299,12 +428,17 @@ function extractAmount(input: string): {
   direction: BillDirection;
   flowType: BillFlowType;
   reimbursable: boolean;
+  isColloquialChinese: boolean;
 } | null {
   const masked = maskNonAmountNumbers(input);
   const explicit = masked.match(
     /[\u00a5\uffe5]\s*([+-]?\d+(?:\.\d{1,2})?)|([+-]?\d+(?:\.\d{1,2})?)\s*(?:\u5143|\u5757|\u4eba\u6c11\u5e01)/i,
   );
-  const chinese = masked.match(
+  // Colloquial yuan+jiao form: 两块五 / 三元八 / 十五块五
+  const yuanJiaoMatch = masked.match(
+    /([\u96f6\u3007\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07]+[\u5143\u5757][\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])/,
+  );
+  const chineseExplicit = masked.match(
     /([\u96f6\u3007\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07\u70b9]+)\s*(?:\u5143|\u5757|\u4eba\u6c11\u5e01)/,
   );
   const signed = masked.match(/(?:^|\s)([+-])\s*(\d+(?:\.\d{1,2})?)(?![\d.])/);
@@ -312,17 +446,26 @@ function extractAmount(input: string): {
   const lower = input.toLowerCase();
   const hasMoneyOrCategoryCue =
     C.bill.some((cue) => lower.includes(cue)) || BILL_CATEGORY_CUES.some((cue) => lower.includes(cue));
-  const match = explicit ?? chinese ?? signed ?? (hasMoneyOrCategoryCue ? plain : null);
+  // Bare Chinese compound numbers (>= 10, containing 十/百/千/万) when bill cue present: e.g. "花了四百二", "尾款一万二", "打车一千五"
+  const chineseBare = hasMoneyOrCategoryCue
+    ? masked.match(
+        /([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341][\u96f6\u3007\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07\u70b9]*[\u5341\u767e\u5343\u4e07][\u96f6\u3007\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07\u70b9]*)/,
+      )
+    : null;
+
+  const match =
+    explicit ?? yuanJiaoMatch ?? chineseExplicit ?? signed ?? (hasMoneyOrCategoryCue ? (plain ?? chineseBare) : null);
   if (!match) return null;
 
   const matchedText = match[0].trim();
+  const isChineseMatch = match === yuanJiaoMatch || match === chineseExplicit || match === chineseBare;
   const raw =
     match === signed
       ? `${match[1]}${match[2]}`
       : match[1] && /^[-+]?\d/.test(match[1])
         ? match[1]
         : (match[2] ?? matchedText);
-  const amount = chinese ? chineseNumber(chinese[1] ?? "") : Number(raw.replace(/[^\d.]/g, ""));
+  const amount = isChineseMatch ? chineseNumber(match[1] ?? matchedText) : Number(raw.replace(/[^\d.]/g, ""));
   if (!amount || !Number.isFinite(amount)) return null;
 
   const hasTransferCue = /\u5185\u90e8\u8f6c\u8d26|\u8f6c\u8d26|\u5212\u8f6c/.test(input);
@@ -330,7 +473,7 @@ function extractAmount(input: string): {
     /\u6536\u5165|\u5230\u8d26|\u6536\u5230|\u56de\u6b3e|\u6536\u6b3e|\u5de5\u8d44|\u9000\u6b3e|\u5c3e\u6b3e|\u9884\u4ed8\u6b3e/.test(
       input,
     );
-  const hasReimburseCue = /\u62a5\u9500|\u57ab\u4ed8/.test(input);
+  const hasReimburseCue = /\u62a5\u9500|\u57ab\u4ed8|\u57ab\u7684/.test(input);
   const isPositiveSigned = match === signed ? signed[1] === "+" : raw.startsWith("+");
 
   let flowType: BillFlowType;
@@ -355,6 +498,7 @@ function extractAmount(input: string): {
     direction,
     flowType,
     reimbursable: flowType === "reimbursement",
+    isColloquialChinese: isChineseMatch,
   };
 }
 
@@ -525,12 +669,117 @@ function inferBillScope(input: string, projectQuery: string | null, flowType: Bi
   return null;
 }
 
-function segmentResult(rawText: string): CaptureResult {
+function fuzzyMatchEntities(
+  input: string,
+  explicitProjectQuery: string | null,
+  explicitAssigneeQuery: string | null,
+  context?: CaptureParseContext,
+): {
+  matchedProjectId: string | null;
+  projectQuery: string | null;
+  projectConfidence: number;
+  matchedMemberId: string | null;
+  assigneeQuery: string | null;
+  payerConfidence: number;
+  unresolvedPersonMention: string | null;
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  const projects = context?.projects ?? [];
+  const members = context?.members ?? [];
+
+  let matchedProjectId: string | null = null;
+  let projectQuery = explicitProjectQuery;
+  let projectConfidence = 0.55;
+
+  if (explicitProjectQuery) {
+    const q = explicitProjectQuery.toLowerCase();
+    const hit = projects.find((p) => p.name.toLowerCase().includes(q) || q.includes(p.name.toLowerCase()));
+    if (hit) {
+      matchedProjectId = hit.id;
+      projectConfidence = 0.96;
+    } else {
+      projectConfidence = 0.65;
+    }
+  } else if (projects.length > 0) {
+    const lower = input.toLowerCase();
+    const fuzzy = projects.find((p) => {
+      const name = p.name.toLowerCase();
+      if (lower.includes(name)) return true;
+      if (name.length >= 2 && lower.includes(name.slice(0, 2))) return true;
+      return false;
+    });
+    if (fuzzy) {
+      matchedProjectId = fuzzy.id;
+      projectQuery = fuzzy.name;
+      projectConfidence = 0.68;
+    }
+  }
+
+  let matchedMemberId: string | null = null;
+  let assigneeQuery = explicitAssigneeQuery;
+  let payerConfidence = 0.6;
+  let unresolvedPersonMention: string | null = null;
+
+  if (explicitAssigneeQuery) {
+    const q = explicitAssigneeQuery.toLowerCase();
+    const hit = members.find((m) => m.name.toLowerCase().includes(q) || (m.short && m.short === explicitAssigneeQuery));
+    if (hit) {
+      matchedMemberId = hit.id;
+      payerConfidence = 0.96;
+    } else {
+      payerConfidence = 0.55;
+      unresolvedPersonMention = explicitAssigneeQuery;
+      warnings.push(`未在团队成员中找到「${explicitAssigneeQuery}」，请手动确认经手人`);
+    }
+  } else if (members.length > 0) {
+    const fullHit = members.find((m) => input.includes(m.name));
+    if (fullHit) {
+      matchedMemberId = fullHit.id;
+      assigneeQuery = fullHit.name;
+      payerConfidence = 0.85;
+    } else {
+      // Colloquial surname mentions: 老陈 / 小苏 / 阿周 / 老张垫的
+      const nicknameMatch = input.match(
+        /(?:[\u8001\u5c0f\u963f])([\u4e00-\u9fa5])(?:\u57ab|\u4ed8|\u62a5|\u652f|\u4e70|\u8bf7|\u51fa|\u7ed9|\u7684|\s|$)/,
+      );
+      if (nicknameMatch && nicknameMatch[1]) {
+        const surname = nicknameMatch[1];
+        const mention = nicknameMatch[0].slice(0, 2);
+        const bySurname = members.find((m) => m.name.startsWith(surname) || m.short === surname);
+        if (bySurname) {
+          matchedMemberId = bySurname.id;
+          assigneeQuery = bySurname.name;
+          payerConfidence = 0.68;
+        } else {
+          unresolvedPersonMention = mention;
+          payerConfidence = 0.45;
+          warnings.push(`未在团队成员中找到「${mention}」，请手动确认经手人`);
+        }
+      }
+    }
+  }
+
+  return {
+    matchedProjectId,
+    projectQuery,
+    projectConfidence,
+    matchedMemberId,
+    assigneeQuery,
+    payerConfidence,
+    unresolvedPersonMention,
+    warnings,
+  };
+}
+
+function segmentResult(rawText: string, context?: CaptureParseContext): CaptureResult {
   const input = normalize(rawText);
   const invoiceInfo = extractInvoiceNo(input);
   const meta = metadata(input, invoiceInfo?.raw ?? null);
   const amount = extractAmount(input);
   const accounts = extractAccounts(input);
+  const relativeDate = resolveRelativeChineseDate(input, context?.todayDate);
+  const fuzzy = fuzzyMatchEntities(input, meta.projectQuery, meta.assigneeQuery, context);
   const title = cleanTitle(input, amount?.raw ?? null, Boolean(amount?.reimbursable), {
     dateRangeRaw: meta.dateRangeRaw,
     estimateRaw: meta.estimateRaw,
@@ -600,6 +849,17 @@ function segmentResult(rawText: string): CaptureResult {
     ? (accounts.account ?? (amount.flowType === "reimbursement" ? "\u4e2a\u4eba\u57ab\u4ed8" : null))
     : null;
   const resolvedTargetAccount = amount && amount.flowType === "transfer" ? accounts.targetAccount : null;
+  const category = amount ? guessBillCategory(title, amount.direction, amount.flowType) : null;
+
+  const fieldConfidence: CaptureFieldConfidence = {
+    amount: amount ? (amount.isColloquialChinese ? 0.86 : 0.95) : 0.2,
+    flowType: amount ? (amount.flowType === "reimbursement" || amount.flowType === "income" ? 0.9 : 0.84) : 0.5,
+    occurredOn: relativeDate ? 0.92 : meta.dueText ? 0.9 : 0.78,
+    category: category && category !== "\u5176\u4ed6" ? 0.86 : 0.62,
+    projectId: fuzzy.projectConfidence,
+    payerId: fuzzy.payerConfidence,
+    account: accounts.account ? 0.94 : amount?.flowType === "reimbursement" ? 0.85 : 0.7,
+  };
 
   return {
     kind: winner,
@@ -607,22 +867,28 @@ function segmentResult(rawText: string): CaptureResult {
     confidence,
     needsConfirmation,
     rawText,
-    projectQuery: meta.projectQuery,
-    assigneeQuery: meta.assigneeQuery,
+    projectQuery: fuzzy.projectQuery,
+    assigneeQuery: fuzzy.assigneeQuery,
+    matchedProjectId: fuzzy.matchedProjectId,
+    matchedMemberId: fuzzy.matchedMemberId,
+    unresolvedPersonMention: fuzzy.unresolvedPersonMention,
+    resolvedDate: relativeDate?.date ?? null,
+    fieldConfidence,
+    warnings: fuzzy.warnings,
     priority: meta.priority,
     startDateText: meta.startDateText,
-    dueText: meta.dueText,
+    dueText: meta.dueText ?? relativeDate?.raw ?? null,
     estimateHours: meta.estimateHours,
     isMilestone: meta.isMilestone,
     recurrence: meta.recurrence,
     amount: amount?.amount ?? null,
     direction: amount?.direction ?? null,
     flowType: amount?.flowType ?? null,
-    billScope: amount ? inferBillScope(input, meta.projectQuery, amount.flowType) : null,
+    billScope: amount ? inferBillScope(input, fuzzy.projectQuery, amount.flowType) : null,
     account: resolvedAccount,
     targetAccount: resolvedTargetAccount,
     invoiceNo: invoiceInfo?.invoiceNo ?? null,
-    category: amount ? guessBillCategory(title, amount.direction, amount.flowType) : null,
+    category,
     reimbursable: amount?.reimbursable ?? false,
     tags: meta.tags,
     alternatives,
@@ -632,12 +898,12 @@ function segmentResult(rawText: string): CaptureResult {
   };
 }
 
-export function parseCapture(input: string): CaptureResult | null {
+export function parseCapture(input: string, context?: CaptureParseContext): CaptureResult | null {
   const rawText = input.trim();
   if (!rawText) return null;
   if (rawText.startsWith("/"))
     return {
-      ...segmentResult(rawText),
+      ...segmentResult(rawText, context),
       kind: "command",
       command: rawText.slice(1).split(/\s+/)[0]?.toLowerCase() ?? "",
       confidence: 0.99,
@@ -651,7 +917,7 @@ export function parseCapture(input: string): CaptureResult | null {
       .map((part) => part.trim())
       .filter(Boolean);
     if (clauses.length > 1) {
-      const components = clauses.map(segmentResult);
+      const components = clauses.map((clause) => segmentResult(clause, context));
       return {
         ...(components[0] as CaptureResult),
         kind: "mixed",
@@ -667,7 +933,7 @@ export function parseCapture(input: string): CaptureResult | null {
     .split(/(?:[,;]+|(?<!\d)\.(?!\d)|(?:\u7136\u540e|\u5e76\u4e14|\u63a5\u7740|\u53e6\u5916))/)
     .map((part) => part.trim())
     .filter(Boolean);
-  const components = parts.length > 1 ? parts.map(segmentResult) : [];
+  const components = parts.length > 1 ? parts.map((part) => segmentResult(part, context)) : [];
   const hasBill = components.some((item) => item.kind === "bill" && item.amount !== null);
   const hasAction = components.some((item) => item.kind === "task");
   if (hasBill && hasAction)
@@ -679,5 +945,5 @@ export function parseCapture(input: string): CaptureResult | null {
       needsConfirmation: false,
       confidence: 0.9,
     };
-  return segmentResult(rawText);
+  return segmentResult(rawText, context);
 }

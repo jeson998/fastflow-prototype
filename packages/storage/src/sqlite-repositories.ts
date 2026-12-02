@@ -53,7 +53,25 @@ const SCHEMA_STATEMENTS: SqliteStatement[] = [
   {
     sql: "CREATE TABLE IF NOT EXISTS fastflow_meta (id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
   },
+  {
+    sql: "CREATE TABLE IF NOT EXISTS fastflow_receipts (id TEXT PRIMARY KEY, bill_id TEXT, sha256 TEXT NOT NULL, mime TEXT NOT NULL, size_bytes INTEGER NOT NULL, thumb_data_url TEXT NOT NULL, local_path TEXT, remote_url TEXT, created_at TEXT NOT NULL)",
+  },
+  {
+    sql: "CREATE INDEX IF NOT EXISTS idx_fastflow_receipts_sha256 ON fastflow_receipts (sha256)",
+  },
 ];
+
+export interface SqliteReceiptRow {
+  id: string;
+  billId: string | null;
+  sha256: string;
+  mime: string;
+  sizeBytes: number;
+  thumbDataUrl: string;
+  localPath?: string | null;
+  remoteUrl?: string | null;
+  createdAt: string;
+}
 
 export async function initializeSqliteStorage(driver: SqliteDriver): Promise<void> {
   if (driver.executeBatch) {
@@ -268,6 +286,79 @@ export class SqliteFinanceBudgetStore {
 
   clear(): Promise<void> {
     return this.store.remove(BUDGET_CONFIG_KEY);
+  }
+}
+
+export class SqliteReceiptIndexRepository {
+  constructor(private readonly driver: SqliteDriver) {}
+
+  async save(row: SqliteReceiptRow): Promise<void> {
+    await this.driver.execute(
+      "INSERT INTO fastflow_receipts (id, bill_id, sha256, mime, size_bytes, thumb_data_url, local_path, remote_url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET bill_id = excluded.bill_id, local_path = excluded.local_path, remote_url = excluded.remote_url",
+      [
+        row.id,
+        row.billId,
+        row.sha256,
+        row.mime,
+        row.sizeBytes,
+        row.thumbDataUrl,
+        row.localPath ?? null,
+        row.remoteUrl ?? null,
+        row.createdAt,
+      ],
+    );
+  }
+
+  async listByBillId(billId: string): Promise<SqliteReceiptRow[]> {
+    const rows = await this.driver.query<{
+      id: string;
+      bill_id: string | null;
+      sha256: string;
+      mime: string;
+      size_bytes: number;
+      thumb_data_url: string;
+      local_path: string | null;
+      remote_url: string | null;
+      created_at: string;
+    }>("SELECT * FROM fastflow_receipts WHERE bill_id = ? ORDER BY created_at DESC", [billId]);
+    return rows.map((r) => ({
+      id: r.id,
+      billId: r.bill_id,
+      sha256: r.sha256,
+      mime: r.mime,
+      sizeBytes: r.size_bytes,
+      thumbDataUrl: r.thumb_data_url,
+      localPath: r.local_path,
+      remoteUrl: r.remote_url,
+      createdAt: r.created_at,
+    }));
+  }
+
+  async findBySha256(sha256: string): Promise<SqliteReceiptRow | null> {
+    const rows = await this.driver.query<{
+      id: string;
+      bill_id: string | null;
+      sha256: string;
+      mime: string;
+      size_bytes: number;
+      thumb_data_url: string;
+      local_path: string | null;
+      remote_url: string | null;
+      created_at: string;
+    }>("SELECT * FROM fastflow_receipts WHERE sha256 = ? LIMIT 1", [sha256]);
+    const r = rows[0];
+    if (!r) return null;
+    return {
+      id: r.id,
+      billId: r.bill_id,
+      sha256: r.sha256,
+      mime: r.mime,
+      sizeBytes: r.size_bytes,
+      thumbDataUrl: r.thumb_data_url,
+      localPath: r.local_path,
+      remoteUrl: r.remote_url,
+      createdAt: r.created_at,
+    };
   }
 }
 
