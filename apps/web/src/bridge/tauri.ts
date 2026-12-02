@@ -1,7 +1,7 @@
 import type { ThemeMode } from "@fastflow/ui";
 import type { WorkspaceView } from "../types/workspace";
 
-export type DesktopWindowRole = "dock" | "panel" | "browser";
+export type DesktopWindowRole = "dock" | "panel" | "capture" | "browser";
 export type ThemePreference = "system" | ThemeMode;
 export type SyncIndicatorState = "offline" | "synced" | "syncing" | "error";
 
@@ -13,9 +13,24 @@ export interface NativePanelState {
   theme: ThemePreference;
   panelVisible: boolean;
   pinned: boolean;
+  autoHideOnBlur?: boolean;
   syncConnected: boolean;
   syncState?: SyncIndicatorState;
+  pendingLedgerCount?: number;
 }
+
+export interface DroppedImagePayload {
+  name: string;
+  mime: string;
+  bytes: number[];
+}
+
+export type CaptureDispatchPayload =
+  | { kind: "capture-text"; text: string; overrideKind?: "auto" | "task" | "note" | "bill" }
+  | { kind: "capture-images"; text: string; images: { name: string; mime: string; dataUrl: string }[] }
+  | { kind: "open-search" }
+  | { kind: "select-view"; view: WorkspaceView }
+  | { kind: "workspace-changed" };
 
 export type NativePanelCommand =
   | { kind: "select-view"; view: WorkspaceView }
@@ -56,6 +71,7 @@ export function detectDesktopWindowRole(): DesktopWindowRole {
   const role = new URLSearchParams(window.location.search).get("window");
   if (role === "dock") return "dock";
   if (role === "panel") return "panel";
+  if (role === "capture") return "capture";
   return "browser";
 }
 
@@ -142,6 +158,30 @@ export function panelSetBlurLock(locked: boolean): Promise<unknown> {
   return invokeTauri("panel_set_blur_lock", { locked });
 }
 
+export function panelSetAutoHideOnBlur(enabled: boolean): Promise<boolean | null> {
+  return invokeTauri<boolean>("panel_set_auto_hide_on_blur", { enabled });
+}
+
+export function captureSetDirty(dirty: boolean): Promise<unknown> {
+  return invokeTauri("capture_set_dirty", { dirty });
+}
+
+export function captureShow(): Promise<unknown> {
+  return invokeTauri("capture_show");
+}
+
+export function captureHide(): Promise<unknown> {
+  return invokeTauri("capture_hide");
+}
+
+export function captureDispatchToPanel(payload: CaptureDispatchPayload, showPanel = false): Promise<unknown> {
+  return invokeTauri("capture_dispatch_to_panel", { payload, showPanel });
+}
+
+export function readDroppedImageFile(path: string): Promise<DroppedImagePayload | null> {
+  return invokeTauri<DroppedImagePayload>("read_dropped_image_file", { path });
+}
+
 export function panelSetSizeGroup(group: "workspace" | "kanban"): Promise<unknown> {
   return invokeTauri("panel_set_size_group", { group });
 }
@@ -152,6 +192,7 @@ export function panelSyncState(state: {
   pinned: boolean;
   syncConnected: boolean;
   syncState: SyncIndicatorState;
+  pendingLedgerCount?: number;
 }): Promise<unknown> {
   return invokeTauri("panel_sync_state", {
     view: state.view,
@@ -159,6 +200,7 @@ export function panelSyncState(state: {
     pinned: state.pinned,
     syncConnected: state.syncConnected,
     syncState: state.syncState,
+    pendingLedgerCount: state.pendingLedgerCount ?? 0,
   });
 }
 
@@ -187,5 +229,32 @@ export async function listenPanelCommand(handler: (command: NativePanelCommand) 
   if (!listen) return () => {};
   return listen<NativePanelCommand>("fastflow://panel-command", (event) => {
     if (event.payload) handler(event.payload);
+  });
+}
+
+export async function listenCaptureOpened(handler: () => void): Promise<() => void> {
+  const listen = typeof window !== "undefined" ? window.__TAURI__?.event?.listen : undefined;
+  if (!listen) return () => {};
+  return listen("fastflow://capture-opened", () => {
+    handler();
+  });
+}
+
+export async function listenCaptureDispatch(handler: (payload: CaptureDispatchPayload) => void): Promise<() => void> {
+  const listen = typeof window !== "undefined" ? window.__TAURI__?.event?.listen : undefined;
+  if (!listen) return () => {};
+  return listen<CaptureDispatchPayload>("fastflow://capture-dispatch", (event) => {
+    if (event.payload) handler(event.payload);
+  });
+}
+
+export async function listenTauriDragDrop(handler: (paths: string[]) => void): Promise<() => void> {
+  const listen = typeof window !== "undefined" ? window.__TAURI__?.event?.listen : undefined;
+  if (!listen) return () => {};
+  return listen<{ paths?: string[] }>("tauri://drag-drop", (event) => {
+    const paths = event.payload?.paths;
+    if (Array.isArray(paths) && paths.length > 0) {
+      handler(paths);
+    }
   });
 }

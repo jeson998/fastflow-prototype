@@ -1,6 +1,6 @@
 [package]
 name = "fastflow"
-version = "0.1.1"
+version = "0.2.0"
 description = "FastFlow desktop shell"
 edition = "2021"
 

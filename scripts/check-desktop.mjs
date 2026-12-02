@@ -34,7 +34,7 @@ if (tauriConfig.build?.frontendDist !== "../dist") {
   );
 }
 const windowLabels = Array.isArray(tauriConfig.app?.windows) ? tauriConfig.app.windows.map((win) => win?.label) : [];
-for (const label of ["dock", "main"]) {
+for (const label of ["dock", "main", "capture"]) {
   if (!windowLabels.includes(label)) {
     throw new Error(`tauri.conf.json app.windows must define a "${label}" window.`);
   }
@@ -44,7 +44,7 @@ const capabilities = JSON.parse(await readFile(join(tauriRoot, "capabilities", "
 if (capabilities.identifier !== "default") {
   throw new Error(`Expected default capability identifier "default", got ${capabilities.identifier}`);
 }
-for (const label of ["main", "dock"]) {
+for (const label of ["main", "dock", "capture"]) {
   if (!Array.isArray(capabilities.windows) || !capabilities.windows.includes(label)) {
     throw new Error(`capabilities/default.json must include "${label}" in windows.`);
   }

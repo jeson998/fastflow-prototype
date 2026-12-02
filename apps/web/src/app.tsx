@@ -35,9 +35,11 @@ import {
   detectDesktopWindowRole,
   getPanelState,
   getSystemTheme,
+  listenCaptureDispatch,
   listenPanelCommand,
   listenPanelStateChanged,
   panelHide,
+  panelSetAutoHideOnBlur,
   panelSetBlurLock,
   panelSetSizeGroup,
   panelSyncState,
@@ -55,6 +57,7 @@ import { LedgerView } from "./components/LedgerView";
 import { NotesView } from "./components/NotesView";
 import { QuickBillModal, type QuickBillSubmitPayload } from "./components/QuickBillModal";
 import { ScheduleView } from "./components/ScheduleView";
+import { SpotlightCaptureBar, SpotlightCaptureWindow } from "./components/SpotlightCaptureWindow";
 import { SyncPopover } from "./components/SyncPopover";
 import { TemplatesModal } from "./components/TemplatesModal";
 import { TopCaptureBar, type CaptureOverride } from "./components/TopCaptureBar";
@@ -273,6 +276,9 @@ export function App() {
   if (windowRole === "dock") {
     return <DockWindow />;
   }
+  if (windowRole === "capture") {
+    return <SpotlightCaptureWindow />;
+  }
   return <WorkspaceApp isNativePanel={windowRole === "panel"} />;
 }
 
@@ -292,6 +298,8 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   const [hostMode, setHostMode] = useState<HostMode>(() => (isNativePanel ? "desktop-panel" : readInitialHost()));
   const [panelOpen, setPanelOpen] = useState(true);
   const [pinned, setPinned] = useState(false);
+  const [autoHideOnBlur, setAutoHideOnBlur] = useState(false);
+  const [spotlightOpen, setSpotlightOpen] = useState(false);
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
 
   const [view, setView] = useState<WorkspaceView>("tasks");
@@ -481,17 +489,21 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     let active = true;
     let unlistenCmd: (() => void) | null = null;
     let unlistenState: (() => void) | null = null;
+    let unlistenCapture: (() => void) | null = null;
 
     void getPanelState().then((initial) => {
       if (!active || !initial) return;
       setPinned(initial.pinned);
+      if (typeof initial.autoHideOnBlur === "boolean") {
+        setAutoHideOnBlur(initial.autoHideOnBlur);
+      }
     });
 
     void listenPanelCommand((cmd) => {
       if (!active) return;
       if (cmd.kind === "select-view") {
-        lastSizeGroupRef.current = cmd.view === "board" || cmd.view === "schedule" ? "kanban" : "workspace";
-        setView(cmd.view);
+        lastSizeGroupRef.current = cmd.view === "board" ? "kanban" : "workspace";
+        setView(cmd.view === "schedule" ? "board" : cmd.view);
         setSelection(null);
       } else if (cmd.kind === "capture") {
         requestAnimationFrame(() => captureInputRef.current?.focus());
@@ -510,6 +522,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     void listenPanelStateChanged((next) => {
       if (!active) return;
       setPinned(next.pinned);
+      if (typeof next.autoHideOnBlur === "boolean") {
+        setAutoHideOnBlur(next.autoHideOnBlur);
+      }
       if (next.theme === "light" || next.theme === "dark") {
         setThemePreference((prev) => (prev === next.theme ? prev : next.theme));
       }
@@ -518,23 +533,35 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       else dispose();
     });
 
+    void listenCaptureDispatch((payload) => {
+      if (!active) return;
+      if (payload.kind === "capture-text") {
+        void submitCaptureDirect(payload.text, payload.overrideKind ?? "auto");
+      } else if (payload.kind === "capture-images") {
+        setView("ledger");
+        if (payload.text) {
+          setCaptureText(payload.text);
+        }
+        showToast(`已收到 ${payload.images.length} 张票据图片，正在准备确认预览`);
+      } else if (payload.kind === "open-search") {
+        setCommandOpen(true);
+      } else if (payload.kind === "select-view") {
+        setView(payload.view === "schedule" ? "board" : payload.view);
+      } else if (payload.kind === "workspace-changed") {
+        void loadWorkspace({ preserveSyncStatus: true });
+      }
+    }).then((dispose) => {
+      if (active) unlistenCapture = dispose;
+      else dispose();
+    });
+
     return () => {
       active = false;
       if (unlistenCmd) unlistenCmd();
       if (unlistenState) unlistenState();
+      if (unlistenCapture) unlistenCapture();
     };
   }, [isNativePanel]);
-
-  useEffect(() => {
-    if (!isNativePanel) return;
-    void panelSyncState({
-      view,
-      theme: themePreference === "system" ? "system" : theme,
-      pinned,
-      syncConnected: Boolean(session),
-      syncState,
-    });
-  }, [isNativePanel, view, theme, themePreference, pinned, session, syncState]);
 
   useEffect(() => {
     if (!isNativePanel) return;
@@ -555,6 +582,12 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         target?.isContentEditable === true;
+
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === "Space") {
+        event.preventDefault();
+        setSpotlightOpen((open) => !open);
+        return;
+      }
 
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -577,7 +610,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       }
 
       if (event.key === "Escape") {
-        if (commandOpen) {
+        if (spotlightOpen) {
+          setSpotlightOpen(false);
+        } else if (commandOpen) {
           setCommandOpen(false);
         } else if (quickBillOpen) {
           setQuickBillOpen(false);
@@ -608,7 +643,18 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [captureText, commandOpen, hostMode, isNativePanel, panelOpen, quickBillOpen, selection, syncOpen, templatesOpen]);
+  }, [
+    captureText,
+    commandOpen,
+    hostMode,
+    isNativePanel,
+    panelOpen,
+    quickBillOpen,
+    selection,
+    spotlightOpen,
+    syncOpen,
+    templatesOpen,
+  ]);
 
   async function synchronize(activeSession = sessionRef.current, targetUrl = apiUrlRef.current) {
     if (!activeSession) {
@@ -695,18 +741,17 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
   const parsedCapture = useMemo(() => parseCapture(captureText), [captureText]);
 
-  async function handleCaptureSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function submitCaptureDirect(rawText: string, override: CaptureOverride = "auto") {
     setCaptureError("");
-    const trimmed = captureText.trim();
+    const trimmed = rawText.trim();
     if (!trimmed) return;
-    const parsed = parsedCapture;
+    const parsed = parseCapture(trimmed);
     if (!parsed) return;
 
     if (parsed.kind === "command") {
       const cmd = parsed.command ?? "";
       if (cmd === "kanban" || cmd === "board") setView("board");
-      else if (cmd === "schedule" || cmd === "排期") setView("schedule");
+      else if (cmd === "schedule" || cmd === "排期") setView("board");
       else if (cmd === "templates" || cmd === "模板") setTemplatesOpen(true);
       else if (cmd === "ledger" || cmd === "bill") setView("ledger");
       else if (cmd === "notes" || cmd === "note") setView("notes");
@@ -723,7 +768,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     const common = {
       idGenerator: { next: createId },
       clock: { now: () => new Date() },
-      deviceId: session?.deviceId ?? null,
+      deviceId: sessionRef.current?.deviceId ?? null,
     };
 
     const createOne = async (item: CaptureResult, forcedKind?: "task" | "note" | "bill") => {
@@ -845,13 +890,13 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     };
 
     try {
-      if (parsed.kind === "mixed" && captureOverride === "auto") {
+      if (parsed.kind === "mixed" && override === "auto") {
         for (const component of parsed.components) {
           await createOne(component);
         }
         showToast(`已批量创建 ${parsed.components.length} 条记录`);
       } else {
-        const forced = captureOverride === "auto" ? undefined : captureOverride;
+        const forced = override === "auto" ? undefined : override;
         await createOne(parsed, forced);
       }
       setCaptureText("");
@@ -859,6 +904,16 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       void synchronize();
     } catch (reason) {
       setCaptureError(reason instanceof Error ? reason.message : "创建失败");
+      throw reason;
+    }
+  }
+
+  async function handleCaptureSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    try {
+      await submitCaptureDirect(captureText, captureOverride);
+    } catch {
+      /* error already displayed via captureError */
     }
   }
 
@@ -2140,6 +2195,18 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       ).length,
     [bills, meta.billExtras],
   );
+
+  useEffect(() => {
+    if (!isNativePanel) return;
+    void panelSyncState({
+      view,
+      theme: themePreference === "system" ? "system" : theme,
+      pinned,
+      syncConnected: Boolean(session),
+      syncState,
+      pendingLedgerCount: pendingReimburseCount,
+    });
+  }, [isNativePanel, view, theme, themePreference, pinned, session, syncState, pendingReimburseCount]);
   const currentMember = meta.members[0] ?? DEFAULT_MEMBERS[0]!;
   const syncedWorkspace = useMemo(
     () => (session ? (workspaces.find((ws) => ws.id === session.workspaceId) ?? null) : null),
@@ -2177,7 +2244,6 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               panelOpen={panelOpen}
               sidebarExpanded={sidebarExpanded}
               activeView={view}
-              theme={theme}
               currentMember={currentMember}
               projects={meta.projects}
               selectedProjectFilter={selectedProjectFilter}
@@ -2185,25 +2251,22 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               syncOpen={syncOpen}
               taskCount={activeTaskCount}
               noteCount={inboxNoteCount}
-              reimburseCount={pendingReimburseCount}
-              onQuickCapture={() => {
-                setPanelOpen(true);
-                requestAnimationFrame(() => captureInputRef.current?.focus());
-              }}
+              pendingLedgerCount={pendingReimburseCount}
+              onQuickCapture={() => setSpotlightOpen((prev) => !prev)}
               onSelectView={handleSelectView}
               onToggleSidebar={() => setSidebarExpanded((prev) => !prev)}
-              onOpenCommand={() => {
-                setPanelOpen(true);
-                setCommandOpen(true);
-              }}
-              onToggleTheme={() => setThemePreference(theme === "light" ? "dark" : "light")}
-              onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
               onToggleSync={() => setSyncOpen((prev) => !prev)}
               onSelectProjectFilter={(projectId) => setSelectedProjectFilter(projectId)}
             />
 
             <SyncPopover
               open={syncOpen}
+              theme={theme}
+              hostMode={hostMode}
+              isNativePanel={false}
+              autoHideOnBlur={autoHideOnBlur}
+              activeRole={activeRole}
+              isServerRoleLocked={isServerRoleLocked}
               session={session}
               syncState={syncState}
               syncStatus={syncStatus}
@@ -2221,6 +2284,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               authError={authError}
               fileInputRef={fileInputRef}
               onClose={() => setSyncOpen(false)}
+              onToggleTheme={() => setThemePreference(theme === "light" ? "dark" : "light")}
+              onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
+              onRoleChange={handleDemoRoleChange}
               onApiUrlChange={handleApiUrlChange}
               onTestConnection={() => void handleTestConnection()}
               onSwitchWorkspace={(workspaceId) => void handleSwitchWorkspace(workspaceId)}
@@ -2298,6 +2364,12 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
             <div className="ff-native-sync-anchor">
               <SyncPopover
                 open={syncOpen}
+                theme={theme}
+                hostMode={hostMode}
+                isNativePanel
+                autoHideOnBlur={autoHideOnBlur}
+                activeRole={activeRole}
+                isServerRoleLocked={isServerRoleLocked}
                 session={session}
                 syncState={syncState}
                 syncStatus={syncStatus}
@@ -2315,6 +2387,13 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                 authError={authError}
                 fileInputRef={fileInputRef}
                 onClose={() => setSyncOpen(false)}
+                onToggleTheme={() => setThemePreference(theme === "light" ? "dark" : "light")}
+                onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
+                onToggleAutoHideOnBlur={(next) => {
+                  setAutoHideOnBlur(next);
+                  void panelSetAutoHideOnBlur(next);
+                }}
+                onRoleChange={handleDemoRoleChange}
                 onApiUrlChange={handleApiUrlChange}
                 onTestConnection={() => void handleTestConnection()}
                 onSwitchWorkspace={(workspaceId) => void handleSwitchWorkspace(workspaceId)}
@@ -2553,6 +2632,23 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         onApplyTemplate={(template) => void instantiateTemplate(template)}
         onDeleteTemplate={handleDeleteTemplate}
       />
+
+      {spotlightOpen ? (
+        <div
+          className="ff-spotlight-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setSpotlightOpen(false);
+          }}
+        >
+          <SpotlightCaptureBar
+            onClose={() => setSpotlightOpen(false)}
+            onSubmitPayload={async ({ text, overrideKind }) => {
+              await submitCaptureDirect(text, overrideKind);
+              setSpotlightOpen(false);
+            }}
+          />
+        </div>
+      ) : null}
 
       <QuickBillModal
         open={quickBillOpen}

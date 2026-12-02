@@ -1,29 +1,25 @@
 import type { ThemeMode } from "@fastflow/ui";
-import { CalendarRange, CheckSquare, Columns3, Feather, Moon, Plus, Search, Sun, Wallet } from "lucide-react";
+import { CheckSquare, Columns3, Feather, Plus, Wallet } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { MouseEvent } from "react";
 import {
   dockHoldBlurGuard,
-  dockOpenSearch,
   dockSelectView,
   dockToggleSync,
-  dockToggleTheme,
   dockTriggerCapture,
   getPanelState,
   getSystemTheme,
   listenPanelStateChanged,
-  resolveTheme,
   startWindowDragging,
   type NativePanelState,
 } from "../bridge/tauri";
 import type { WorkspaceView } from "../types/workspace";
 
 const NAV_ITEMS: { id: WorkspaceView; label: string; icon: typeof CheckSquare }[] = [
-  { id: "notes", label: "闪念", icon: Feather },
   { id: "tasks", label: "待办", icon: CheckSquare },
   { id: "board", label: "看板", icon: Columns3 },
-  { id: "schedule", label: "排期", icon: CalendarRange },
   { id: "ledger", label: "账本", icon: Wallet },
+  { id: "notes", label: "闪念", icon: Feather },
 ];
 
 export function DockWindow() {
@@ -36,13 +32,16 @@ export function DockWindow() {
       theme: themePref,
       panelVisible: true,
       pinned: false,
+      autoHideOnBlur: false,
       syncConnected: false,
       syncState: "offline",
+      pendingLedgerCount: 0,
     };
   });
 
   const effectiveTheme: ThemeMode = state.theme === "system" ? systemTheme : state.theme;
   const effectiveSyncState = state.syncState ?? (state.syncConnected ? "synced" : "offline");
+  const pendingLedgerCount = state.pendingLedgerCount ?? 0;
 
   useEffect(() => {
     document.documentElement.dataset.window = "dock";
@@ -115,10 +114,10 @@ export function DockWindow() {
           className="ff-dock-capture-btn"
           onMouseDown={handleButtonMouseDown}
           onClick={() => void dockTriggerCapture()}
-          title="快速捕获 (Ctrl+Shift+Space / N)"
-          aria-label="快速捕获"
+          title="极速捕捉浮条 (Ctrl+Shift+Space)"
+          aria-label="极速捕捉"
         >
-          <Plus size={18} strokeWidth={1.5} />
+          <Plus size={18} strokeWidth={1.75} />
         </button>
 
         <div className="ff-dock-divider" aria-hidden="true" />
@@ -127,6 +126,7 @@ export function DockWindow() {
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = state.panelVisible && state.view === item.id;
+            const hasLedgerDot = item.id === "ledger" && pendingLedgerCount > 0;
             return (
               <button
                 key={item.id}
@@ -134,47 +134,24 @@ export function DockWindow() {
                 className={`ff-dock-nav-btn ${isActive ? "is-active" : ""}`}
                 onMouseDown={handleButtonMouseDown}
                 onClick={() => void dockSelectView(item.id)}
-                title={isActive ? `${item.label}（再点收起面板）` : item.label}
+                title={
+                  hasLedgerDot
+                    ? `${item.label}（${pendingLedgerCount} 笔待确认/待审批）`
+                    : isActive
+                      ? `${item.label}（再点收起面板）`
+                      : item.label
+                }
                 aria-label={item.label}
                 aria-current={isActive ? "page" : undefined}
               >
                 <span className="ff-icon-slot">
                   <Icon size={18} strokeWidth={1.5} />
                 </span>
+                {hasLedgerDot ? <span className="ff-dock-badge-dot" aria-hidden="true" /> : null}
               </button>
             );
           })}
         </nav>
-
-        <div className="ff-dock-divider" aria-hidden="true" />
-
-        <div className="ff-dock-group" aria-label="快捷工具">
-          <button
-            type="button"
-            className="ff-dock-icon-btn"
-            onMouseDown={handleButtonMouseDown}
-            onClick={() => void dockOpenSearch()}
-            title="全局搜索 (Ctrl+K)"
-            aria-label="打开命令面板"
-          >
-            <span className="ff-icon-slot">
-              <Search size={18} strokeWidth={1.5} />
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className="ff-dock-icon-btn"
-            onMouseDown={handleButtonMouseDown}
-            onClick={() => void dockToggleTheme(resolveTheme(state.theme))}
-            title={effectiveTheme === "light" ? "切换至 Warm Graphite 深色" : "切换至 Warm Paper 浅色"}
-            aria-label="切换双主题"
-          >
-            <span className="ff-icon-slot">
-              {effectiveTheme === "light" ? <Moon size={18} strokeWidth={1.5} /> : <Sun size={18} strokeWidth={1.5} />}
-            </span>
-          </button>
-        </div>
 
         <div className="ff-dock-divider" aria-hidden="true" />
 
@@ -186,14 +163,14 @@ export function DockWindow() {
             onClick={() => void dockToggleSync()}
             title={
               effectiveSyncState === "synced"
-                ? "云同步已就绪"
+                ? "账号、主题、AI 与同步设置（已同步）"
                 : effectiveSyncState === "syncing"
                   ? "正在同步团队工作区…"
                   : effectiveSyncState === "error"
-                    ? "云同步异常（点击查看）"
-                    : "账号同步、备份与演示数据"
+                    ? "云同步异常（点击查看设置）"
+                    : "账号、主题、AI 与同步设置"
             }
-            aria-label="账号与同步设置"
+            aria-label="账号与设置"
           >
             <span className="ff-avatar-circle" data-sync={effectiveSyncState}>
               林

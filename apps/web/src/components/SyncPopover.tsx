@@ -1,10 +1,35 @@
+import type { WorkspaceFinanceRole } from "@fastflow/domain";
 import type { AuthSession, WorkspaceSummary } from "@fastflow/sync";
-import { Cloud, Download, Link2, LogOut, RefreshCw, RotateCcw, Upload, UserPlus, X } from "lucide-react";
+import type { ThemeMode } from "@fastflow/ui";
+import {
+  Cloud,
+  Download,
+  EyeOff,
+  Link2,
+  LogOut,
+  Maximize2,
+  Moon,
+  PictureInPicture2,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  Sun,
+  Upload,
+  UserPlus,
+  X,
+} from "lucide-react";
 import type { FormEvent, RefObject } from "react";
 import type { SyncIndicatorState } from "../bridge/tauri";
+import type { HostMode } from "../types/workspace";
 
 interface SyncPopoverProps {
   open: boolean;
+  theme: ThemeMode;
+  hostMode: HostMode;
+  isNativePanel?: boolean;
+  autoHideOnBlur?: boolean;
+  activeRole: WorkspaceFinanceRole;
+  isServerRoleLocked: boolean;
   session: AuthSession | null;
   syncState: SyncIndicatorState;
   syncStatus: string;
@@ -22,6 +47,10 @@ interface SyncPopoverProps {
   authError: string;
   fileInputRef: RefObject<HTMLInputElement | null>;
   onClose: () => void;
+  onToggleTheme: () => void;
+  onToggleHost: () => void;
+  onToggleAutoHideOnBlur?: (next: boolean) => void;
+  onRoleChange: (role: WorkspaceFinanceRole) => void;
   onApiUrlChange: (value: string) => void;
   onTestConnection: () => void;
   onSwitchWorkspace: (workspaceId: string) => void;
@@ -42,6 +71,12 @@ interface SyncPopoverProps {
 
 export function SyncPopover({
   open,
+  theme,
+  hostMode,
+  isNativePanel = false,
+  autoHideOnBlur = false,
+  activeRole,
+  isServerRoleLocked,
   session,
   syncState,
   syncStatus,
@@ -59,6 +94,10 @@ export function SyncPopover({
   authError,
   fileInputRef,
   onClose,
+  onToggleTheme,
+  onToggleHost,
+  onToggleAutoHideOnBlur,
+  onRoleChange,
   onApiUrlChange,
   onTestConnection,
   onSwitchWorkspace,
@@ -84,12 +123,91 @@ export function SyncPopover({
         <div className="ff-popover-head">
           <div className="ff-popover-title-row">
             <Cloud size={16} strokeWidth={1.5} />
-            <h2>团队云同步与本地存储</h2>
+            <h2>快流设置 · v0.2.0</h2>
           </div>
           <button type="button" className="ff-icon-btn-sm" onClick={onClose} aria-label="关闭同步面板">
             <X size={16} strokeWidth={1.5} />
           </button>
         </div>
+
+        <div className="ff-popover-section ff-quick-prefs">
+          <div className="ff-pref-row">
+            <span className="ff-pref-label">外观主题</span>
+            <button
+              type="button"
+              className="ff-btn-secondary ff-pref-btn"
+              onClick={onToggleTheme}
+              aria-label="切换双主题"
+            >
+              {theme === "light" ? <Moon size={14} strokeWidth={1.5} /> : <Sun size={14} strokeWidth={1.5} />}
+              <span>{theme === "light" ? "暖纸浅色" : "石墨深色"}</span>
+            </button>
+          </div>
+
+          {!isNativePanel ? (
+            <div className="ff-pref-row">
+              <span className="ff-pref-label">窗口形态</span>
+              <button
+                type="button"
+                className="ff-btn-secondary ff-pref-btn"
+                onClick={onToggleHost}
+                aria-label="切换宿主形态"
+              >
+                {hostMode === "desktop-panel" ? (
+                  <Maximize2 size={14} strokeWidth={1.5} />
+                ) : (
+                  <PictureInPicture2 size={14} strokeWidth={1.5} />
+                )}
+                <span>{hostMode === "desktop-panel" ? "桌面浮窗态" : "Web 全屏态"}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="ff-pref-row">
+              <span className="ff-pref-label">
+                <EyeOff size={13} strokeWidth={1.5} />
+                <span>失焦自动收起主面板</span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoHideOnBlur}
+                aria-label="失焦自动收起面板开关"
+                className={`ff-switch-pill ${autoHideOnBlur ? "is-on" : ""}`}
+                onClick={() => onToggleAutoHideOnBlur?.(!autoHideOnBlur)}
+              >
+                <span>{autoHideOnBlur ? "已开启" : "默认关闭"}</span>
+              </button>
+            </div>
+          )}
+
+          <div className="ff-pref-row">
+            <span className="ff-pref-label">
+              <Shield size={13} strokeWidth={1.5} />
+              <span>账本权限视角</span>
+            </span>
+            <div className="ff-role-pills" role="group" aria-label="切换财务权限角色">
+              {(
+                [
+                  { id: "owner", label: "Owner" },
+                  { id: "member", label: "Member" },
+                  { id: "viewer", label: "Viewer" },
+                ] as const
+              ).map((roleOption) => (
+                <button
+                  key={roleOption.id}
+                  type="button"
+                  disabled={isServerRoleLocked}
+                  className={`ff-role-pill ${activeRole === roleOption.id ? "is-active" : ""}`}
+                  onClick={() => onRoleChange(roleOption.id)}
+                >
+                  {roleOption.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="ff-popover-divider" />
 
         <div className="ff-sync-summary" data-sync={syncState}>
           <div className="ff-sync-summary-head">

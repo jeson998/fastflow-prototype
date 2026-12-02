@@ -1,7 +1,7 @@
 {
   "name": "@fastflow/desktop",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.2.0",
   "scripts": {
     "build": "node ../../scripts/build-desktop-frontend.mjs",
     "typecheck": "node ../../scripts/check-desktop.mjs",

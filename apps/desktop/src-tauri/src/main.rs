@@ -7,11 +7,11 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{
     menu::{Menu, MenuItem},
@@ -22,14 +22,24 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 const WORKSPACE_DEFAULT_SIZE: (f64, f64) = (940.0, 640.0);
 const KANBAN_DEFAULT_SIZE: (f64, f64) = (1180.0, 680.0);
-// Dock window is 92px wide wrapping the centered 52px capsule (20px transparent buffer on each side).
-// Pulling the panel 12px closer to the Dock window outer edge produces an exact 8px optical gap.
-const DOCK_OPTICAL_OVERLAP_PX: f64 = -12.0;
+// Dock window is 84px wide wrapping the centered 52px rounded capsule (16px transparent shadow buffer on each side).
+// Pulling the panel 8px closer to the Dock window outer edge produces an exact 8px optical gap.
+const DOCK_OPTICAL_OVERLAP_PX: f64 = -8.0;
 
 struct AppState {
     #[allow(dead_code)]
+    app_data_dir: PathBuf,
+    #[allow(dead_code)]
     database_path: PathBuf,
     db: Mutex<Connection>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DroppedImagePayload {
+    name: String,
+    mime: String,
+    bytes: Vec<u8>,
 }
 
 #[derive(Deserialize)]
@@ -46,8 +56,10 @@ struct PanelStatePayload {
     theme: String,
     panel_visible: bool,
     pinned: bool,
+    auto_hide_on_blur: bool,
     sync_connected: bool,
     sync_state: String,
+    pending_ledger_count: usize,
 }
 
 struct ShellState {
@@ -55,8 +67,10 @@ struct ShellState {
     theme: Mutex<String>,
     panel_visible: AtomicBool,
     pinned: AtomicBool,
+    auto_hide_on_blur: AtomicBool,
     sync_connected: AtomicBool,
     sync_state: Mutex<String>,
+    pending_ledger_count: AtomicUsize,
     dock_visible: AtomicBool,
     user_positioned: AtomicBool,
     size_group: Mutex<String>,
@@ -64,8 +78,12 @@ struct ShellState {
     programmatic_resize: Arc<AtomicBool>,
     programmatic_move: Arc<AtomicBool>,
     summon_guard: Arc<AtomicBool>,
+    capture_summon_guard: Arc<AtomicBool>,
+    capture_dirty: Arc<AtomicBool>,
     blur_lock: Arc<AtomicBool>,
     dock_focused: Arc<AtomicBool>,
+    main_focused: Arc<AtomicBool>,
+    main_last_blur: Arc<Mutex<Option<Instant>>>,
 }
 
 impl ShellState {
@@ -78,8 +96,10 @@ impl ShellState {
             theme: Mutex::new("system".to_string()),
             panel_visible: AtomicBool::new(true),
             pinned: AtomicBool::new(false),
+            auto_hide_on_blur: AtomicBool::new(false),
             sync_connected: AtomicBool::new(false),
             sync_state: Mutex::new("offline".to_string()),
+            pending_ledger_count: AtomicUsize::new(0),
             dock_visible: AtomicBool::new(true),
             user_positioned: AtomicBool::new(false),
             size_group: Mutex::new("workspace".to_string()),
@@ -87,8 +107,12 @@ impl ShellState {
             programmatic_resize: Arc::new(AtomicBool::new(false)),
             programmatic_move: Arc::new(AtomicBool::new(false)),
             summon_guard: Arc::new(AtomicBool::new(false)),
+            capture_summon_guard: Arc::new(AtomicBool::new(false)),
+            capture_dirty: Arc::new(AtomicBool::new(false)),
             blur_lock: Arc::new(AtomicBool::new(false)),
             dock_focused: Arc::new(AtomicBool::new(false)),
+            main_focused: Arc::new(AtomicBool::new(true)),
+            main_last_blur: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -98,8 +122,10 @@ impl ShellState {
             theme: self.theme.lock().unwrap().clone(),
             panel_visible: self.panel_visible.load(Ordering::SeqCst),
             pinned: self.pinned.load(Ordering::SeqCst),
+            auto_hide_on_blur: self.auto_hide_on_blur.load(Ordering::SeqCst),
             sync_connected: self.sync_connected.load(Ordering::SeqCst),
             sync_state: self.sync_state.lock().unwrap().clone(),
+            pending_ledger_count: self.pending_ledger_count.load(Ordering::SeqCst),
         }
     }
 }
@@ -314,7 +340,89 @@ fn disable_window_rounding(_window: &WebviewWindow) {}
 fn broadcast_state(app: &AppHandle) {
     let payload = app.state::<ShellState>().snapshot();
     let _ = app.emit_to("dock", "panel-state-changed", payload.clone());
-    let _ = app.emit_to("main", "panel-state-changed", payload);
+    let _ = app.emit_to("main", "panel-state-changed", payload.clone());
+    let _ = app.emit_to("capture", "panel-state-changed", payload);
+}
+
+fn arm_capture_summon_guard(shell: &ShellState, duration_ms: u64) {
+    shell.capture_summon_guard.store(true, Ordering::SeqCst);
+    let guard = shell.capture_summon_guard.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(duration_ms));
+        guard.store(false, Ordering::SeqCst);
+    });
+}
+
+fn position_capture_window(capture: &WebviewWindow, dock: Option<&WebviewWindow>, main_win: Option<&WebviewWindow>) {
+    let monitor = dock
+        .and_then(|d| d.current_monitor().ok().flatten())
+        .or_else(|| main_win.and_then(|m| m.current_monitor().ok().flatten()))
+        .or_else(|| capture.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let cap_w = (580.0 * scale).round() as i32;
+    let x = area.position.x + ((area.size.width as i32 - cap_w) / 2).max(0);
+    let y = area.position.y + (84.0 * scale).round() as i32;
+    let _ = capture.set_position(PhysicalPosition::new(x, y));
+}
+
+fn show_capture_window(app: &AppHandle) {
+    let Some(capture) = app.get_webview_window("capture") else {
+        // Fallback: focus main panel capture if capture window missing
+        show_main_panel(app);
+        let _ = app.emit_to("main", "fastflow://panel-command", serde_json::json!({ "kind": "capture" }));
+        return;
+    };
+    let shell = app.state::<ShellState>();
+    arm_capture_summon_guard(&shell, 420);
+    let dock = app.get_webview_window("dock");
+    let main_win = app.get_webview_window("main");
+    position_capture_window(&capture, dock.as_ref(), main_win.as_ref());
+    let _ = capture.show();
+    let _ = capture.unminimize();
+    let _ = capture.set_focus();
+    let _ = app.emit_to("capture", "fastflow://capture-opened", serde_json::json!({}));
+}
+
+fn hide_capture_window(app: &AppHandle) {
+    let shell = app.state::<ShellState>();
+    shell.capture_dirty.store(false, Ordering::SeqCst);
+    if let Some(capture) = app.get_webview_window("capture") {
+        let _ = capture.hide();
+    }
+}
+
+fn toggle_capture_window(app: &AppHandle) {
+    let Some(capture) = app.get_webview_window("capture") else {
+        show_capture_window(app);
+        return;
+    };
+    let visible = capture.is_visible().unwrap_or(false);
+    let focused = capture.is_focused().unwrap_or(false);
+    if visible && focused {
+        hide_capture_window(app);
+    } else {
+        show_capture_window(app);
+    }
+}
+
+fn main_is_effectively_focused(shell: &ShellState, main_win: Option<&WebviewWindow>) -> bool {
+    if main_win.and_then(|win| win.is_focused().ok()).unwrap_or(false) {
+        return true;
+    }
+    if shell.main_focused.load(Ordering::SeqCst) {
+        return true;
+    }
+    // When clicking a Dock button while main was active, Windows briefly transfers focus from main to dock.
+    let blurred_recently = shell
+        .main_last_blur
+        .lock()
+        .unwrap()
+        .is_some_and(|at| at.elapsed() <= Duration::from_millis(420));
+    blurred_recently && shell.dock_focused.load(Ordering::SeqCst)
 }
 
 fn arm_summon_guard(shell: &ShellState, duration_ms: u64) {
@@ -584,19 +692,24 @@ fn dock_select_view(app: AppHandle, view: String) -> Result<(), String> {
     let shell = app.state::<ShellState>();
     arm_summon_guard(&shell, 420);
     let current_view = shell.view.lock().unwrap().clone();
+    let main_win = app.get_webview_window("main");
     let visible = shell.panel_visible.load(Ordering::SeqCst)
-        && app
-            .get_webview_window("main")
+        && main_win
+            .as_ref()
             .and_then(|win| win.is_visible().ok())
             .unwrap_or(false);
+    let effectively_focused = main_is_effectively_focused(&shell, main_win.as_ref());
 
-    if visible && current_view == normalized_view {
+    // Intuitive Desktop Toggle:
+    // - If visible AND currently focused on the same view -> hide immediately.
+    // - If visible but covered by another app (!focused) -> bring to front & focus, NEVER hide!
+    if visible && effectively_focused && current_view == normalized_view {
         hide_main_panel(&app);
         return Ok(());
     }
 
     *shell.view.lock().unwrap() = normalized_view.clone();
-    let target_group = if normalized_view == "board" || normalized_view == "schedule" {
+    let target_group = if normalized_view == "board" {
         "kanban"
     } else {
         "workspace"
@@ -613,13 +726,79 @@ fn dock_select_view(app: AppHandle, view: String) -> Result<(), String> {
 
 #[tauri::command]
 fn dock_trigger_capture(app: AppHandle) -> Result<(), String> {
-    show_main_panel(&app);
-    let _ = app.emit_to(
-        "main",
-        "fastflow://panel-command",
-        serde_json::json!({ "kind": "capture" }),
-    );
+    toggle_capture_window(&app);
     Ok(())
+}
+
+#[tauri::command]
+fn capture_set_dirty(shell: State<'_, ShellState>, dirty: bool) {
+    shell.capture_dirty.store(dirty, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn capture_show(app: AppHandle) -> Result<(), String> {
+    show_capture_window(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn capture_hide(app: AppHandle) -> Result<(), String> {
+    hide_capture_window(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn capture_dispatch_to_panel(
+    app: AppHandle,
+    payload: serde_json::Value,
+    show_panel: Option<bool>,
+) -> Result<(), String> {
+    if show_panel.unwrap_or(false) {
+        show_main_panel(&app);
+    }
+    let _ = app.emit_to("main", "fastflow://capture-dispatch", payload);
+    Ok(())
+}
+
+#[tauri::command]
+fn panel_set_auto_hide_on_blur(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let shell = app.state::<ShellState>();
+    shell.auto_hide_on_blur.store(enabled, Ordering::SeqCst);
+    broadcast_state(&app);
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn read_dropped_image_file(path: String) -> Result<DroppedImagePayload, String> {
+    let file_path = Path::new(&path);
+    let ext = file_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        _ => return Err("仅支持拖入 PNG / JPG / WebP / GIF / BMP 图片凭证".to_string()),
+    };
+    let metadata = fs::metadata(file_path).map_err(|error| error.to_string())?;
+    if metadata.len() > 15 * 1024 * 1024 {
+        return Err("图片超过 15MB 上限".to_string());
+    }
+    let bytes = fs::read(file_path).map_err(|error| error.to_string())?;
+    let name = file_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("receipt.png")
+        .to_string();
+    Ok(DroppedImagePayload {
+        name,
+        mime: mime.to_string(),
+        bytes,
+    })
 }
 
 #[tauri::command]
@@ -701,6 +880,7 @@ fn panel_sync_state(
     pinned: bool,
     sync_connected: Option<bool>,
     sync_state: Option<String>,
+    pending_ledger_count: Option<usize>,
 ) -> Result<(), String> {
     let shell = app.state::<ShellState>();
     *shell.view.lock().unwrap() = view;
@@ -712,8 +892,12 @@ fn panel_sync_state(
     if let Some(state_name) = sync_state {
         *shell.sync_state.lock().unwrap() = state_name;
     }
+    if let Some(count) = pending_ledger_count {
+        shell.pending_ledger_count.store(count, Ordering::SeqCst);
+    }
     let payload = shell.snapshot();
-    let _ = app.emit_to("dock", "panel-state-changed", payload);
+    let _ = app.emit_to("dock", "panel-state-changed", payload.clone());
+    let _ = app.emit_to("capture", "panel-state-changed", payload);
     Ok(())
 }
 
@@ -777,19 +961,21 @@ fn clamp_dock(dock: &WebviewWindow) {
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let capture_item = MenuItem::with_id(app, "show_capture", "极速捕捉浮条 (Ctrl+Shift+Space)", true, None::<&str>)?;
     let show_item = MenuItem::with_id(app, "show_panel", "呼出工作面板", true, None::<&str>)?;
     let hide_item = MenuItem::with_id(app, "hide_panel", "隐藏工作面板", true, None::<&str>)?;
     let dock_item = MenuItem::with_id(app, "toggle_dock", "显示 / 隐藏侧边 Dock", true, None::<&str>)?;
     let reset_item = MenuItem::with_id(app, "reset_position", "重置窗口位置", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出快流", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_item, &hide_item, &dock_item, &reset_item, &quit_item])?;
+    let menu = Menu::with_items(app, &[&capture_item, &show_item, &hide_item, &dock_item, &reset_item, &quit_item])?;
 
     TrayIconBuilder::with_id("fastflow-tray")
         .icon(app.default_window_icon().expect("default window icon").clone())
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("快流 FastFlow · 随呼随隐桌面工作台")
+        .tooltip("快流 FastFlow v0.2.0 · 轻巧桌面工作台")
         .on_menu_event(|app, event| match event.id.as_ref() {
+            "show_capture" => show_capture_window(app),
             "show_panel" => show_main_panel(app),
             "hide_panel" => hide_main_panel(app),
             "toggle_dock" => toggle_dock_window(app),
@@ -822,6 +1008,7 @@ fn main() {
             let database_path = app_data_dir.join("fastflow.sqlite3");
             let db = open_database(&database_path).map_err(std::io::Error::other)?;
             app.manage(AppState {
+                app_data_dir: app_data_dir.clone(),
                 database_path,
                 db: Mutex::new(db),
             });
@@ -883,16 +1070,28 @@ fn main() {
                 let guard = shell_state.summon_guard.clone();
                 let blur_lock = shell_state.blur_lock.clone();
                 let dock_focused = shell_state.dock_focused.clone();
+                let main_focused = shell_state.main_focused.clone();
+                let main_last_blur = shell_state.main_last_blur.clone();
                 let programmatic_resize = shell_state.programmatic_resize.clone();
                 let programmatic_move = shell_state.programmatic_move.clone();
 
                 workspace.on_window_event(move |event| match event {
+                    WindowEvent::Focused(true) => {
+                        main_focused.store(true, Ordering::SeqCst);
+                    }
                     WindowEvent::Focused(false) => {
+                        main_focused.store(false, Ordering::SeqCst);
+                        *main_last_blur.lock().unwrap() = Some(Instant::now());
                         let handle = handle.clone();
                         let guard = guard.clone();
                         let blur_lock = blur_lock.clone();
                         let dock_focused = dock_focused.clone();
                         thread::spawn(move || {
+                            // Main panel defaults to steady-state (auto_hide_on_blur = false).
+                            // Only hide on blur if the user explicitly enabled opt-in geek auto-hide.
+                            if !handle.state::<ShellState>().auto_hide_on_blur.load(Ordering::SeqCst) {
+                                return;
+                            }
                             thread::sleep(Duration::from_millis(160));
                             if guard.load(Ordering::SeqCst)
                                 || blur_lock.load(Ordering::SeqCst)
@@ -901,7 +1100,9 @@ fn main() {
                                 return;
                             }
                             let shell = handle.state::<ShellState>();
-                            if shell.pinned.load(Ordering::SeqCst) {
+                            if !shell.auto_hide_on_blur.load(Ordering::SeqCst)
+                                || shell.pinned.load(Ordering::SeqCst)
+                            {
                                 return;
                             }
                             let dock_win = handle.get_webview_window("dock");
@@ -962,6 +1163,41 @@ fn main() {
                 });
             }
 
+            if let Some(capture) = app.get_webview_window("capture") {
+                disable_window_rounding(&capture);
+                let shell_state = app.state::<ShellState>();
+                let handle = app.handle().clone();
+                let cap_guard = shell_state.capture_summon_guard.clone();
+                let cap_dirty = shell_state.capture_dirty.clone();
+                capture.on_window_event(move |event| match event {
+                    WindowEvent::Focused(false) => {
+                        let handle = handle.clone();
+                        let cap_guard = cap_guard.clone();
+                        let cap_dirty = cap_dirty.clone();
+                        thread::spawn(move || {
+                            thread::sleep(Duration::from_millis(140));
+                            // Smart dirty protection: never auto-hide Spotlight while user has draft text or pasted receipt
+                            if cap_guard.load(Ordering::SeqCst) || cap_dirty.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            if let Some(cap_win) = handle.get_webview_window("capture") {
+                                if cap_win.is_focused().unwrap_or(false) {
+                                    return;
+                                }
+                                if cap_win.is_visible().unwrap_or(false) {
+                                    hide_capture_window(&handle);
+                                }
+                            }
+                        });
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        hide_capture_window(&handle);
+                    }
+                    _ => {}
+                });
+            }
+
             app.handle()
                 .plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
             for shortcut in ["CommandOrControl+Shift+Space", "CommandOrControl+Alt+Space"] {
@@ -969,7 +1205,7 @@ fn main() {
                     if event.state != ShortcutState::Pressed {
                         return;
                     }
-                    toggle_main_panel(app);
+                    toggle_capture_window(app);
                 }) {
                     Ok(()) => break,
                     Err(error) => eprintln!("global shortcut {shortcut} unavailable: {error}"),
@@ -995,8 +1231,14 @@ fn main() {
             panel_hide,
             panel_toggle_pin,
             panel_set_blur_lock,
+            panel_set_auto_hide_on_blur,
             panel_set_size_group,
-            panel_sync_state
+            panel_sync_state,
+            capture_set_dirty,
+            capture_show,
+            capture_hide,
+            capture_dispatch_to_panel,
+            read_dropped_image_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running FastFlow");

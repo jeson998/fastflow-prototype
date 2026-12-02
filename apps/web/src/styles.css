@@ -167,15 +167,23 @@ textarea:focus-visible {
 
 .ff-dock.is-floating {
   width: 52px;
-  padding: 6px;
-  border-radius: var(--ff-radius-xs);
+  padding: 8px 6px 6px;
+  border-radius: 9999px;
   background-color: var(--ff-bg-surface);
   border: 1px solid var(--ff-border-strong);
-  box-shadow: var(--ff-shadow-panel);
+  box-shadow:
+    0 10px 28px rgba(25, 26, 22, 0.13),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
+}
+
+[data-theme="dark"] .ff-dock.is-floating {
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .ff-dock.is-rail {
@@ -241,9 +249,9 @@ textarea:focus-visible {
 }
 
 .ff-dock-capture-btn {
-  width: 36px;
-  height: 36px;
-  border-radius: var(--ff-radius-xs);
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
   background-color: var(--ff-cta-bg);
   color: var(--ff-cta-ink);
   display: inline-flex;
@@ -254,7 +262,12 @@ textarea:focus-visible {
 }
 
 .ff-dock-capture-btn:hover {
-  opacity: 0.92;
+  background-color: var(--ff-accent);
+  color: #ffffff;
+}
+
+.ff-dock-capture-btn:active:not(:disabled) {
+  transform: scale(0.95);
 }
 
 .ff-dock-capture-btn.is-expanded {
@@ -268,10 +281,10 @@ textarea:focus-visible {
 }
 
 .ff-dock-divider {
-  width: 24px;
+  width: 20px;
   height: 1px;
   background-color: var(--ff-border-subtle);
-  margin: 4px 0;
+  margin: 3px 0;
   flex-shrink: 0;
 }
 
@@ -294,9 +307,9 @@ textarea:focus-visible {
 .ff-dock-nav-btn,
 .ff-dock-icon-btn {
   position: relative;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--ff-radius-sm);
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
   color: var(--ff-ink-secondary);
   display: inline-flex;
   align-items: center;
@@ -316,23 +329,35 @@ textarea:focus-visible {
   box-shadow: var(--ff-row-active-highlight);
 }
 
-/* Signature 1 of 4: 2px Terracotta Flow Signal Rule on active Dock item */
+/* Signature 1 of 4: 3x12px Terracotta Flow Signal Rule on active Dock item */
 .ff-dock-nav-btn.is-active::before {
   content: "";
   position: absolute;
-  left: -4px;
+  left: -3px;
   top: 50%;
-  width: 2px;
-  height: 16px;
+  width: 3px;
+  height: 12px;
   transform: translateY(-50%);
-  border-radius: 1px;
+  border-radius: 2px;
   background-color: var(--ff-accent);
+}
+
+.ff-dock-badge-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--ff-accent);
+  border: 1.5px solid var(--ff-bg-surface);
 }
 
 .ff-dock-nav-btn.is-expanded,
 .ff-dock-icon-btn.is-expanded {
   width: 100%;
   height: 36px;
+  border-radius: var(--ff-radius-sm);
   padding: 0 8px;
   justify-content: flex-start;
   font-size: 13px;
@@ -2981,7 +3006,10 @@ textarea:focus-visible {
 
 html[data-window="dock"],
 html[data-window="dock"] body,
-html[data-window="dock"] #root {
+html[data-window="dock"] #root,
+html[data-window="capture"],
+html[data-window="capture"] body,
+html[data-window="capture"] #root {
   background: transparent !important;
   overflow: hidden;
   min-width: 0;
@@ -2993,7 +3021,7 @@ html[data-window="dock"] #root {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 16px;
   background: transparent;
   cursor: grab;
 }
@@ -3003,17 +3031,21 @@ html[data-window="dock"] #root {
 }
 
 .ff-dock.is-native-dock {
-  box-shadow: 0 6px 16px rgba(25, 26, 22, 0.14);
+  box-shadow:
+    0 10px 28px rgba(25, 26, 22, 0.13),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
   cursor: grab;
 }
 
 [data-theme="dark"] .ff-dock.is-native-dock {
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.42);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .ff-dock-drag-handle {
   width: 100%;
-  height: 16px;
+  height: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3026,10 +3058,218 @@ html[data-window="dock"] #root {
 }
 
 .ff-dock-drag-bar {
-  width: 18px;
+  width: 14px;
   height: 3px;
   border-radius: 2px;
   background-color: var(--ff-border-strong);
+  opacity: 0.35;
+  transition: opacity var(--ff-duration-fast) var(--ff-ease);
+}
+
+.ff-dock-drag-handle:hover .ff-dock-drag-bar {
+  opacity: 0.8;
+}
+
+/* Spotlight Capture Floating Bar (?window=capture & Browser Modal) */
+.ff-native-capture-canvas {
+  width: 100%;
+  height: 100%;
+  padding: 10px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  background: transparent;
+}
+
+.ff-spotlight-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background-color: rgba(25, 26, 22, 0.24);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 72px;
+}
+
+.ff-spotlight-card {
+  width: 560px;
+  max-width: calc(100vw - 24px);
+  border-radius: 16px;
+  background-color: var(--ff-bg-surface);
+  border: 1px solid var(--ff-border-strong);
+  box-shadow: 0 18px 40px rgba(25, 26, 22, 0.18);
+  overflow: hidden;
+}
+
+[data-theme="dark"] .ff-spotlight-card {
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.56);
+}
+
+.ff-spotlight-card.is-drop-active {
+  border-color: var(--ff-accent);
+}
+
+.ff-spotlight-bar {
+  height: 60px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ff-spotlight-plus {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background-color: var(--ff-cta-bg);
+  color: var(--ff-cta-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ff-spotlight-input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  border: 0;
+  background: transparent;
+  font-size: 14px;
+  color: var(--ff-ink-primary);
+  outline: none;
+}
+
+.ff-spotlight-input::placeholder {
+  color: var(--ff-ink-muted);
+}
+
+.ff-spotlight-drawer {
+  border-top: 1px solid var(--ff-border-subtle);
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background-color: var(--ff-bg-canvas);
+}
+
+.ff-spotlight-thumbs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ff-spotlight-thumb {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--ff-border-strong);
+  flex-shrink: 0;
+}
+
+.ff-spotlight-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ff-spotlight-thumb-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background-color: rgba(25, 26, 22, 0.72);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ff-spotlight-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ff-spotlight-hint {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ff-ink-muted);
+}
+
+/* Unified Avatar Popover Quick Prefs */
+.ff-quick-prefs {
+  gap: 8px;
+}
+
+.ff-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ff-pref-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ff-ink-secondary);
+}
+
+.ff-pref-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.ff-switch-pill {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  border: 1px solid var(--ff-border-strong);
+  background-color: var(--ff-bg-raised);
+  color: var(--ff-ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ff-switch-pill.is-on {
+  border-color: var(--ff-accent);
+  background-color: var(--ff-accent-soft);
+  color: var(--ff-accent);
+}
+
+.ff-role-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--ff-radius-sm);
+  background-color: var(--ff-bg-raised);
+  border: 1px solid var(--ff-border-subtle);
+}
+
+.ff-role-pill {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--ff-ink-secondary);
+}
+
+.ff-role-pill.is-active {
+  background-color: var(--ff-bg-surface);
+  color: var(--ff-ink-primary);
+  box-shadow: 0 1px 2px rgba(25, 26, 22, 0.08);
 }
 
 html[data-window="panel"],
