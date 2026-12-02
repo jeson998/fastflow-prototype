@@ -1408,4 +1408,35 @@ mod tests {
         let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
         let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
     }
+
+    #[test]
+    fn saves_deduplicates_reads_receipt_blobs_and_rejects_invalid_sha256() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!("fastflow-receipts-{nanos}"));
+        let sha = "a".repeat(64);
+        let payload = b"RIFFWEBP-test-receipt-bytes".to_vec();
+
+        // Reject invalid / path-traversal sha256
+        assert!(save_receipt_blob_inner(&temp_dir, "../escape", &payload).is_err());
+        assert!(read_receipt_blob_inner(&temp_dir, "short").is_err());
+
+        // Missing blob returns None
+        assert_eq!(read_receipt_blob_inner(&temp_dir, &sha).unwrap(), None);
+
+        // Save and read roundtrip
+        let saved_path = save_receipt_blob_inner(&temp_dir, &sha, &payload).expect("save receipt");
+        assert!(Path::new(&saved_path).exists());
+        let loaded = read_receipt_blob_inner(&temp_dir, &sha).expect("read receipt");
+        assert_eq!(loaded, Some(payload.clone()));
+
+        // Deduplication: second save with same sha256 keeps existing file without error
+        let second_path = save_receipt_blob_inner(&temp_dir, &sha, b"different-ignored").expect("dedup save");
+        assert_eq!(second_path, saved_path);
+        assert_eq!(read_receipt_blob_inner(&temp_dir, &sha).unwrap(), Some(payload));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
 }

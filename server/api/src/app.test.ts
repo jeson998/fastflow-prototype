@@ -139,4 +139,80 @@ describe("FastFlow API", () => {
     });
     expect(blocked.statusCode).toBe(403);
   });
+
+  it("validates POST /ai/parse-ledger, returns 503 without VLM key, and proxies OpenAI-compatible VLM response", async () => {
+    const apiNoKey = app();
+    const emptyRes = await apiNoKey.inject({
+      method: "POST",
+      url: "/ai/parse-ledger",
+      payload: {
+        text: "",
+        images: [],
+        workspaceContext: {
+          todayDate: "2026-11-28",
+          currentMember: { id: "me", name: "林致远" },
+          members: [],
+          projects: [],
+        },
+      },
+    });
+    expect(emptyRes.statusCode).toBe(400);
+
+    const noKeyRes = await apiNoKey.inject({
+      method: "POST",
+      url: "/ai/parse-ledger",
+      payload: {
+        text: "昨天吃饭420",
+        images: [],
+        workspaceContext: {
+          todayDate: "2026-11-28",
+          currentMember: { id: "me", name: "林致远" },
+          members: [],
+          projects: [],
+        },
+      },
+    });
+    expect(noKeyRes.statusCode).toBe(503);
+
+    const apiWithMock = buildApp(new InMemoryApiRepository(), {
+      vlmApiKey: "test-server-key",
+      vlmBaseUrl: "https://mock-vlm.local/v1",
+      vlmModel: "qwen-vl-max-latest",
+      fetchImpl: (async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  bills: [{ title: "客户晚餐", amount: 420, flowType: "reimbursement", occurredOn: "2026-11-27" }],
+                }),
+              },
+            },
+          ],
+        }),
+      })) as unknown as typeof fetch,
+    });
+    apps.push(apiWithMock);
+
+    const okRes = await apiWithMock.inject({
+      method: "POST",
+      url: "/ai/parse-ledger",
+      payload: {
+        text: "昨天吃饭420老陈垫的",
+        images: ["data:image/png;base64,iVBORw0KGgo="],
+        workspaceContext: {
+          todayDate: "2026-11-28",
+          currentMember: { id: "me", name: "林致远" },
+          members: [{ id: "m-chen", name: "陈明" }],
+          projects: [{ id: "p-core", name: "快流核心" }],
+        },
+      },
+    });
+    expect(okRes.statusCode).toBe(200);
+    const body = okRes.json<{ bills: { title: string; amount: number }[]; model: string }>();
+    expect(body.model).toBe("qwen-vl-max-latest");
+    expect(body.bills[0]).toMatchObject({ title: "客户晚餐", amount: 420 });
+  });
 });

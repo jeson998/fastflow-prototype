@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   IndexedDbOutboxRepository,
+  IndexedDbReceiptBlobStore,
   IndexedDbTaskRepository,
   initializeIndexedDbStorage,
 } from "./indexeddb-repositories";
@@ -289,5 +290,23 @@ describe("IndexedDB storage", () => {
       monthlyTeamBudget: 18000,
       projectBudgets: { "p-core": 11000, "p-client": 9500 },
     });
+  });
+
+  it("在独立 receipt_blobs store 中读写与删除票据凭证", async () => {
+    await initializeIndexedDbStorage();
+    const store = new IndexedDbReceiptBlobStore();
+    const sha = "c".repeat(64);
+    await store.put({
+      sha256: sha,
+      mime: "image/webp",
+      dataUrl: "data:image/webp;base64,UklGRg==",
+      sizeBytes: 1234,
+      width: 800,
+      height: 600,
+      createdAt: "2026-11-28T10:00:00.000Z",
+    });
+    expect(await store.get(sha)).toMatchObject({ sha256: sha, sizeBytes: 1234 });
+    await store.remove(sha);
+    expect(await store.get(sha)).toBeNull();
   });
 });

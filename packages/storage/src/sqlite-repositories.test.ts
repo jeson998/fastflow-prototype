@@ -8,6 +8,7 @@ import {
   SqliteNoteRepository,
   SqliteOutboxRepository,
   SqliteProjectRepository,
+  SqliteReceiptIndexRepository,
   SqliteRemoteChangeApplier,
   SqliteSessionStore,
   SqliteSyncCursorStore,
@@ -486,5 +487,32 @@ describe("SQLite repositories", () => {
       occurredAt: "2026-11-29T02:30:00.000Z",
     });
     expect(await tasks.getById("t-conflict")).toBeNull();
+  });
+
+  it("persists receipt index rows and staging drafts in SQLite", async () => {
+    const receipts = new SqliteReceiptIndexRepository(driver);
+    const kv = new SqliteKeyValueStore(driver);
+    const sha = "b".repeat(64);
+    await receipts.save({
+      id: "rcpt-1",
+      billId: "bill-1",
+      sha256: sha,
+      mime: "image/webp",
+      sizeBytes: 42000,
+      thumbDataUrl: "data:image/webp;base64,AAAA",
+      localPath: "/data/receipts/bbb.webp",
+      createdAt: "2026-11-28T09:00:00.000Z",
+    });
+
+    const byBill = await receipts.listByBillId("bill-1");
+    expect(byBill).toHaveLength(1);
+    expect(byBill[0]?.sha256).toBe(sha);
+    const bySha = await receipts.findBySha256(sha);
+    expect(bySha?.id).toBe("rcpt-1");
+
+    await kv.set("staging-bills-v1", [{ id: "draft-1", title: "待确认晚餐", amount: 420 }]);
+    expect(await kv.get<{ id: string; amount: number }[]>("staging-bills-v1")).toEqual([
+      { id: "draft-1", title: "待确认晚餐", amount: 420 },
+    ]);
   });
 });

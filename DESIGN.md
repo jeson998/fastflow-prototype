@@ -1,14 +1,14 @@
-# Design System: FastFlow（快流）
+# Design System: FastFlow（快流 `v0.2.0` 轻巧回归规范）
 
 ## 1. Visual Theme & Atmosphere
 
-FastFlow 是面向**小团队**的桌面优先效率工作台，以一条统一信息流串联 **闪念 → 待办 → 看板 → 账本**，将**常驻侧边迷你 Dock 随呼随隐**、**多维泳道任务编排**与**三层作用域小团队财务记账**收敛于同一套安静、克制、高密可读的 Craft 级编辑界面。
+FastFlow 是面向**小团队**的桌面优先轻巧效率工作台，以「3 秒轻巧心流」为核心铁律，串联 **极速捕捉 → 待办 → 看板 → 账本 → 闪念**。
 
 - **Atmosphere:** quiet, tactile, editorial, focused, zero-chrome bloat
-- **Density:** 4/10 — 信息密度高而有呼吸感；`940 × 640 px` 视口下真实内容区高度占比 ≥ 80%
-- **Theme Strategy:** 双主题系统（**Warm Paper 浅色** / **Warm Graphite 深色**），**默认跟随操作系统 `prefers-color-scheme`**，支持一键手动切换并实时广播至主窗与 Dock 双窗
-- **Primary Metaphor:** 信息跑道（Information Runway）—— 想法先进入全局捕获栏或闪念箱，随后一键流转为待办、看板任务或报销账单，并保留可点击的双向溯源链路
-- **Progressive Disclosure:** 列表与看板默认保持低噪；完整字段、子任务、依赖、报销审批与删除操作收敛在按需滑出的 `ContextInspector` 右侧抽屉中
+- **Density:** 4/10 — 信息密度高而有呼吸感；单行 `48px` 页头、移除常驻底栏，`940 × 640 px` 视口下真实内容区高度占比 ≥ 88%
+- **Theme Strategy:** 双主题系统（**Warm Paper 浅色** / **Warm Graphite 深色**），**默认跟随操作系统 `prefers-color-scheme`**，在头像设置弹层内一键切换并实时广播至三窗（`dock` / `main` / `capture`）
+- **Primary Metaphor:** 信息跑道（Information Runway）—— 任意时刻通过 Spotlight 浮条或顶栏自然语言/贴图捕捉；任务与闪念秒写，**所有记账 100% 先进入强制「待确认预览卡」**，人眼确认后才写入正式账本
+- **Progressive Disclosure:** 列表行精简为 4 要素、看板卡片严守两行黄金法则（`~72px`）、任务详情抽屉首屏仅展示核心属性 + 子任务 + 团队简评，高级排期与依赖默认折叠
 
 ## 2. Color Palette & 13 WCAG AA Semantic Tokens
 
@@ -40,56 +40,41 @@ FastFlow 是面向**小团队**的桌面优先效率工作台，以一条统一�
 - **Weight Ceiling:** 严禁使用 `font-weight >= 700`（正文 `400`，标签/标题/强调 `500–600`），避免中文字体发糊与卡片视觉噪音。
 - **Legibility Floor:** 除 `<kbd>` 键帽外，任何直接可读文本字号不得低于 `12px`。
 
-## 4. Dual-Host & Native Windows Shell Geometry
+## 4. Tri-Window Native Shell & Dual-Modal Visibility
 
-FastFlow 共享同一套 `@fastflow/web` 前端，同时支持 **Windows 原生双窗桌面态（Tauri 2）** 与 **浏览器全屏工作台态（Web）**：
+FastFlow 共享同一套 `@fastflow/web` 前端，同时支持 **Windows 原生三窗桌面态（Tauri 2）** 与 **浏览器全屏工作台态（Web）**：
 
-1. **常驻侧边迷你 Dock（原生 `dock` 窗口）**
-   - 原生透明窗口尺寸 `92 × 460 px`（`decorations: false`, `transparent: true`, `shadow: false`, `alwaysOnTop: true`, `skipTaskbar: true`），居中包裹 **`52px` 宽实体 Dock**（左右各预留 `20px` 透明防裁切缓冲），采用 **`4px` 窄圆角**，无浮夸大胶囊圆角。
-   - 顶部提供隐式拖拽区支持任意位置停靠并持久化 `dock-window.json`；与主面板通过 `-12px` 窗口重叠形成精确 `8px` 光学间距。
-   - 能力顺序固定为：**快速捕获（+） → 闪念 → 待办 → 看板 → 账本 → 搜索 / 双主题切换 → 底部成员头像（同步状态点）**。
-   - 底部头像右下角状态点真实映射四态：`offline`（Muted 灰）、`synced`（Positive 绿）、`syncing`（Warning 琥珀微脉冲，尊重 `prefers-reduced-motion`）、`error`（Negative 红）。
+1. **温润圆角胶囊 Dock（原生 `dock` 窗口，精简 6 钮）**
+   - 原生透明窗口尺寸 `84 × 328 px`（`decorations: false`, `transparent: true`, `shadow: false`, `alwaysOnTop: true`, `skipTaskbar: true`），居中包裹 **`52 × ~288px` 全圆角胶囊（`border-radius: 9999px`）**，左右各预留 `16px` 柔和投影呼吸区。
+   - 顶部捕捉钮为 **`40 × 40px` 正圆**；视图钮为 **`38 × 38px` 正圆底**，激活态配左侧 `3 × 12px` 陶土圆角激活条。
+   - 严格精简为 **6 钮**：`● + 极速捕捉` | 分割线 | `待办 · 看板 · 账本（含待确认/待审批角标）· 闪念` | 分割线 | `○ 头像设置（同步、主题、AI 开关、权限视角、失焦隐匿选项）`。
 
-2. **主工作面板（原生 `main` 窗口）**
-   - 默认工作区尺寸 `940 × 640 px`，切换至看板视图自动扩宽至 `1180 × 680 px`（最小 `720 × 500 px`），并按视图组记忆用户手动调整后的尺寸。
-   - 外框采用 **`0px` 锐利直角**，在 Windows 11 下通过 Win32 `DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_DONOTROUND = 1)` 显式禁用系统强制圆角，杜绝边缘毛刺与圆角裁切伪影。
-   - 四边与四角内置 **8 向无边框缩放手柄**（`WindowResizeHandles`：`North / South / East / West / NorthEast / NorthWest / SouthEast / SouthWest`），调用 Tauri 原生 `startResizeDragging`。
-   - 支持全局快捷键（`Ctrl+Shift+Space` / `Ctrl+Alt+Space`）随呼随隐、系统托盘控制、失焦自动隐藏（含 Dock 切换防抖与文件对话框 `blur_lock` 保护）以及顶栏图钉（Pin）锁定。
+2. **Spotlight 极速捕捉浮条（原生 `capture` 窗口）**
+   - 透明无框置顶窗 `580 × 420 px`（默认仅渲染顶部 `560 × 60px` 圆润捕捉浮条，贴图/解析时自然向下延展），由 Dock `+` 或全局快捷键 `Ctrl+Shift+Space` 直接呼出。
+   - **智能 `dirty` 防丢保护**：仅当输入为空且无贴图（`!dirty`）时失焦自动收起；一旦输入文字或粘贴/拖入截图，失焦绝不消失。
 
-3. **Web 全屏态**
-   - 浏览器中默认展示桌面浮窗预览态，并可一键切换至全屏侧栏态（支持左侧 Rail 展开查看团队项目筛选与统计计数）。
+3. **稳态主工作面板（原生 `main` 窗口）**
+   - 默认工作区尺寸 `940 × 640 px`，看板自动扩宽至 `1180 × 680 px`；外框 `0px` 直角（禁用 Win11 DWM 圆角）+ 8 向无边框缩放手柄 + 开启 `dragDropEnabled: true`。
+   - **默认取消失焦自动隐藏（`auto_hide_on_blur = false`）**：切微信、核发票、截屏、拖图时主面板稳如泰山；`Pin` 回归纯粹 `Always-on-Top`；点击被盖住面板对应的 Dock 图标优先唤到最前聚焦，仅当 `visible && focused` 时再点才收起。
 
-## 5. TopBar Navigation, Capture & Core Views
+## 5. Single-Row 48px Header, High-Interaction Kanban & Restrained Smart Ledger
 
-### TopBar 主导航与全局捕获栏（`TopCaptureBar`）
+### 单行 `48px` 页头与零常驻底栏（`TopCaptureBar`）
 
-- 顶栏单行集成 **主导航 Tab（`闪念 / 待办 / 看板 / 账本`）**、**全局自然语言捕获输入框** 与右侧精简控制区（命令面板 `Ctrl+K`、双主题切换、置顶图钉/宿主切换、收起面板）。
-- 全局捕获支持自然语言实时解析并展示解析预览条：识别项目 `#项目`、负责人 `@成员`、日期、优先级、金额与报销关键词、多实体混合输入以及 `/` 快捷命令；明确避免将「整理 11 月报销凭证」中的月份数字误判为账单金额。
+- 砍掉桌面态重复的 5 文字导航 Tab、重复主题按钮与常驻 `28px` `KeycapBar`（快捷键表移入 `Ctrl+K` 面板底部），将视图标题、1~2 项核心轻筛选、自然语言/贴图捕捉框与右上角 `搜索 / Pin / 收起` 合为单行 `48px` 页头。
 
-### 待办视图（`TasksView`）
+### 极简高交互看板 & 待排期（`KanbanView`）
 
-- 轻量分组 Tab（`今日 / 本周 / 收件箱 / 全部`）与「仅看我的」切换；行式编辑排版，使用 1px 发丝线分隔，点击任意行唤出右侧 `ContextInspector` 编辑子任务、前置依赖、截止日期与摘要。
+- 默认平铺 4 列（`本周待办 | 进行中 | 待验收 | 已完成`），视图切换精简为 **`平铺 | 按成员 | 本周（7 天轻日历，替代 14 天甘特图）`** + 单个 `项目 ▾` 过滤胶囊；WIP 仅在超限时静默提示。
+- 顶部 **团队头像负载栏** 支持单击过滤与 **拖卡片到头像 1 秒转派（Drop-to-Assign）**；看板内部全链路采用 **Pointer Events 拖拽**，与原生窗口 `dragDropEnabled: true` 零冲突。
+- **待排期悬浮托盘**不挤窄主看板列，支持回车快塞与卡片右侧 **1 键点头像同时「指派 + 移入本周」**。
+- 卡片严守两行黄金法则（`~72px`），支持原地点击头像换人/认领、Hover 原地简评（`💬`）与一键推进（`→`）。
 
-### 看板视图（`KanbanView` — 默认多维信息泳道）
+### 克制三级智能记账 & 首屏直出流水账本（`LedgerView` / `BillStagingModal`）
 
-- **默认视图模式为「项目泳道（Project Swimlanes）」**，每条项目泳道头部同时呈现项目标识点、任务进度统计与**当月项目支出/预算摘要**，将任务推进与成本控制直接关联。
-- 支持一键切换四种组织视角：**项目泳道 / 成员泳道 / 优先级泳道 / 平铺列**。
-- 固定四列流转：**本周待办 (`week`) → 进行中 (`doing`) → 待验收 (`review`) → 已完成 (`done`)**。
-- 支持**跨列且跨泳道**拖放（例如把任务从「品牌升级 / 本周待办」拖入「快流核心 / 进行中」，自动同步更新 `column`、`projectId`、`assigneeId` 或 `priority` 并触发本地落盘与云同步）。
-
-### 账本视图（`LedgerView`）
-
-- 顶部为严格单行 **`36px` 作用域子栏**：支持 **团队公账 / 个人账 / 项目账** 三层作用域切换（项目账使用自定义项目下拉菜单，禁用原生 `<select>`），右侧配合月份切换与类型筛选。
-- 内置月度结余摘要、净现金流趋势图与**待报销与审批队列**，支持一键推进报销状态（`pending → approving → payout → reimbursed → reconciled`）并在 `ContextInspector` 中编辑收据备注与付款人。
-
-### 闪念视图（`NotesView`）
-
-- 支持置顶、标签筛选与一键「转为待办」/「转为账单」，流转后在闪念卡片与目标实体详情中保留可点击的双向溯源链接。
-
-### 同步浮层与自绘浮层控件（`SyncPopover` / `DatePickerPopover` / `CommandPalette`）
-
-- `SyncPopover` 支持配置与测试同步服务地址（默认 `VITE_API_URL` 或 `http://127.0.0.1:8787`，一键 `GET /health` 测试连接）、登录/注册、切换已加入团队工作区、按邮箱共享工作区成员、立即同步、JSON 导出/导入与演示数据重置，并明确标注当前本地存储引擎（桌面端 `SQLite` / 浏览器端 `IndexedDB`）。
-- 所有日期与枚举选择均采用应用内自绘双主题浮层（`DatePickerPopover`、自定义菜单），严禁出现原生 `<select>` 与 `<input type="date">`。
+- 账本顶部压缩为**单行紧凑汇总条**，主区按 **`流水 | 报表`** 分离，默认首屏直出对账流水与待报销队列；重写紧凑 **`≤ 420px`** `QuickBillModal` 绝不溢屏。
+- **AI 克制分工**：默认常开 0ms 本地离线快判与口语模糊引擎（省位数字、相对日期、无 `@/#` 模糊实体匹配）；多模态 VLM 增强开关**默认关闭（`OFF`）**，按需在头像菜单开启（BYOK / 服务端 `/ai/parse-ledger` 代理，12s 超时自动回退本地）。
+- **强制待确认预览卡（`BillStagingModal`）**：所有记账入口必须先经左图右单预览确认卡（低置信琥珀虚线 `?` 提示、3 天重账提醒、多笔队列与「暂存待确认箱」），确认后才写入正式账本并支持 `Ctrl+Z` 撤销。
 
 ## 6. Interaction & Motion
 

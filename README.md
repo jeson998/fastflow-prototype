@@ -1,20 +1,20 @@
-# 快流 FastFlow
+# 快流 FastFlow `v0.2.0`（轻巧回归版）
 
-面向小团队的桌面优先效率工具：一条统一信息流串联 **闪念 → 待办 → 看板 → 账本**。
+面向小团队的桌面优先效率工具：一条统一信息流串联 **极速捕捉 → 待办 → 看板 → 账本 → 闪念**。
 
 ## 产品北极星
 
-- **小团队使用**：聚焦小团队日常协作，工作区、成员与项目边界清晰。
-- **桌面随时呼出 / 随时隐藏**：Windows 桌面端默认形态为**常驻侧边迷你 Dock + 全局快捷键呼出 + 失焦自动隐藏**，不打断当前工作流。
-- **强大任务编排**：自然语言捕捉进入闪念，一键流向待办与多列看板，支持优先级、项目、负责人与连续溯源。
-- **小团队财务管理记账**：内置账本视图，记录收支明细、分类与项目成本，支持月度结余与统计复盘。
+- **3 秒轻巧心流**：圆角胶囊 6 钮侧边 Dock（`52 × ~288px`）+ 独立 `Spotlight` 极速捕捉浮条（`Ctrl+Shift+Space`）+ **默认稳态绝不失焦误藏的主工作面板**（切微信、看发票、截图、拖图稳如泰山）。
+- **克制、可开关的智能记账**：默认 **0ms 本地离线快判引擎**（支持口语省位数字、相对日期与模糊成员/项目匹配），**AI 多模态识图/语义开关默认关闭 (`OFF`)**，按需一键开启（支持 Qwen-VL / Gemini Flash / GPT-4o-mini / Ollama / 服务端代理）；**所有记账入口 100% 先进入强制「待确认预览卡」**，绝不静默误写正式账本。
+- **反 ERP 极简团队看板**：默认平铺 4 列 + 顶部团队头像负载与拖放转派栏（Drop-to-Assign）+ 待排期一键直派悬浮托盘 + 两行黄金卡片（原地改派/原地简评/一键推进）+ 7 天轻日历「本周」视图（废除臃肿 14 天甘特图）。
+- **随时贴图留凭**：任意界面支持 `Ctrl+V` 贴图 / 拖图 / 选图，客户端自动 WebP 压缩 + SHA-256 去重，桌面端存 `<app_data_dir>/receipts/`，Web 端存独立 IndexedDB `receipt_blobs`。
 
 ## 仓库与工程主线
 
 - **唯一开发主干**：`main`（采用短周期特性分支合入 `main`，不再维护长期平台分支）。
-- **唯一产品前端**：`apps/web`（React 19 + TypeScript + Vite + `@fastflow/ui` + `DESIGN.md` 13 个 WCAG AA 双主题 Token，Warm Paper / Warm Graphite 默认跟随系统）。
-- **Windows 桌面端（活跃轨道）**：`apps/desktop`（Tauri 2 + Rust + 单一 `rusqlite (bundled)` 直连本地 `fastflow.sqlite3`）。采用原生双窗形态（`52px` 侧边常驻 Dock `4px` 窄边 + `0px` 直角主面板禁用 Win11 DWM 圆角 + 8 向缩边 + 全局快捷键随呼随隐），完整持久化全部任务/看板/闪念/账单/项目/成员/同步队列与会话。
-- **共享核心与服务端（活跃轨道）**：`packages/*`（领域模型、业务用例、SQLite/IndexedDB 双引擎存储抽象、outbox/cursor/tombstone 同步协议、AI 自然语言解析、`@fastflow/ui`）与 `server/api`（Fastify TypeScript API + 内存/PostgreSQL 仓储）。
+- **唯一产品前端**：`apps/web`（React 19 + TypeScript + Vite + `@fastflow/ui` + `DESIGN.md` 13 个 WCAG AA 双主题 Token，Warm Paper / Warm Graphite 默认跟随系统，单行 `48px` 页头，零常驻底栏）。
+- **Windows 桌面端（活跃轨道）**：`apps/desktop`（Tauri 2 + Rust + 单一 `rusqlite (bundled)` 直连本地 `fastflow.sqlite3`）。采用原生三窗形态（`84 × 328` 透明圆角胶囊 Dock + `940 × 640 / 1180 × 680` 稳态主面板 + `580 × 420` 透明 Spotlight 极速捕捉浮条含 `dirty` 防丢保护），完整持久化实体、同步队列与 SHA-256 票据凭证。
+- **共享核心与服务端（活跃轨道）**：`packages/*`（领域模型、业务用例、SQLite/IndexedDB 双引擎存储抽象、outbox/cursor/tombstone 同步协议、0ms 本地解析与可开关混合 VLM 解析器、`@fastflow/ui`）与 `server/api`（Fastify TypeScript API + 内存/PostgreSQL 仓储 + `POST /ai/parse-ledger` 共享代理接口）。
 - **当前冻结端**：`apps/chrome-extension`、`apps/utools`、`apps/mobile`（macOS / iPadOS）已明确冻结，不纳入默认构建与检查门禁，待 Windows 桌面端 + Web 端跑稳后再评估重启。
 - **历史原型归档**：旧版单文件原型（FastFlow v8）与冻结皮肤已归档至 `archive/prototype-v8/`，仅供交互参考，已退出产品主线。
 
