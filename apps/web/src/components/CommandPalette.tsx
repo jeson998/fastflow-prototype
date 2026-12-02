@@ -1,7 +1,6 @@
 import type { Bill, Note, Task } from "@fastflow/domain";
 import type { ThemeMode } from "@fastflow/ui";
 import {
-  CalendarRange,
   CheckSquare,
   Columns3,
   Feather,
@@ -86,18 +85,10 @@ export function CommandPalette({
       {
         id: "cmd-board",
         group: "视图与指令",
-        title: "前往团队看板",
+        title: "前往团队看板（含本周 7 天视图）",
         meta: "Kanban",
         icon: Columns3,
         action: () => onNavigate("board"),
-      },
-      {
-        id: "cmd-schedule",
-        group: "视图与指令",
-        title: "前往周排期与团队负载时间轴",
-        meta: "Schedule",
-        icon: CalendarRange,
-        action: () => onNavigate("schedule"),
       },
       {
         id: "cmd-templates",
@@ -304,6 +295,29 @@ export function CommandPalette({
             })
           )}
         </div>
+
+        <footer className="ff-command-footer" aria-label="快捷键参考">
+          <span className="ff-keycap-item">
+            <kbd className="ff-kbd">Ctrl+Shift+Space</kbd>
+            <span>极速浮条</span>
+          </span>
+          <span className="ff-keycap-item">
+            <kbd className="ff-kbd">N</kbd>
+            <span>聚焦捕捉</span>
+          </span>
+          <span className="ff-keycap-item">
+            <kbd className="ff-kbd">Ctrl+K</kbd>
+            <span>命令检索</span>
+          </span>
+          <span className="ff-keycap-item">
+            <kbd className="ff-kbd">Ctrl+Z</kbd>
+            <span>撤销</span>
+          </span>
+          <span className="ff-keycap-item">
+            <kbd className="ff-kbd">Esc</kbd>
+            <span>收起</span>
+          </span>
+        </footer>
       </div>
     </div>
   );

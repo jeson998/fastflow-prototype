@@ -1,25 +1,9 @@
 import type { Task, TaskColumn, TaskPriority } from "@fastflow/domain";
-import {
-  ArrowUpDown,
-  Calendar,
-  Check,
-  CheckCheck,
-  Columns3,
-  Flag,
-  Folder,
-  GitBranch,
-  LayoutTemplate,
-  Link2,
-  ListChecks,
-  Repeat,
-  Trash2,
-  User,
-  X,
-} from "lucide-react";
+import { Calendar, Check, CheckCheck, Columns3, Flag, Folder, Link2, Trash2, User, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
-import type { TaskExtra, TaskFilterTab, TaskSortMode, TeamMember, WorkspaceProject } from "../types/workspace";
-import { DEMO_TODAY, formatDueBadge, formatEstimateHours } from "../utils/format";
+import type { TaskExtra, TaskFilterTab, TeamMember, WorkspaceProject } from "../types/workspace";
+import { DEMO_TODAY, formatDueBadge } from "../utils/format";
 
 export interface BatchTaskPatch {
   assigneeId?: string;
@@ -36,36 +20,17 @@ interface TasksViewProps {
   projects: WorkspaceProject[];
   members: TeamMember[];
   filterTab: TaskFilterTab;
-  sortMode: TaskSortMode;
   onlyMine: boolean;
   selectedProjectFilter: string | null;
   selectedTaskId: string | null;
-  onFilterTabChange: (tab: TaskFilterTab) => void;
-  onSortModeChange: (mode: TaskSortMode) => void;
-  onOnlyMineChange: (next: boolean) => void;
   onClearProjectFilter: () => void;
   onToggleTask: (task: Task) => void;
   onSelectTask: (taskId: string) => void;
   onBatchUpdateTasks: (ids: string[], patch: BatchTaskPatch, label: string) => void;
   onBatchCompleteTasks: (ids: string[]) => void;
   onBatchDeleteTasks: (ids: string[]) => void;
-  onOpenTemplates: () => void;
   onFocusCapture: () => void;
 }
-
-const FILTER_TABS: { id: TaskFilterTab; label: string }[] = [
-  { id: "today", label: "今天" },
-  { id: "week", label: "本周" },
-  { id: "inbox", label: "收件箱" },
-  { id: "all", label: "全部" },
-];
-
-const SORT_OPTIONS: { id: TaskSortMode; label: string }[] = [
-  { id: "smart", label: "智能聚焦" },
-  { id: "dueDate", label: "按截止日" },
-  { id: "priority", label: "按优先级" },
-  { id: "estimate", label: "按工时" },
-];
 
 const PRIORITY_RANK: Record<string, number> = { high: 0, mid: 1, low: 2 };
 
@@ -77,34 +42,24 @@ export function TasksView({
   projects,
   members,
   filterTab,
-  sortMode,
   onlyMine,
   selectedProjectFilter,
   selectedTaskId,
-  onFilterTabChange,
-  onSortModeChange,
-  onOnlyMineChange,
   onClearProjectFilter,
   onToggleTask,
   onSelectTask,
   onBatchUpdateTasks,
   onBatchCompleteTasks,
   onBatchDeleteTasks,
-  onOpenTemplates,
   onFocusCapture,
 }: TasksViewProps) {
-  const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [lastPickedId, setLastPickedId] = useState<string | null>(null);
   const [batchPopover, setBatchPopover] = useState<BatchPopoverKind>(null);
-  const sortMenuRef = useRef<HTMLDivElement>(null);
   const batchBarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     function handleOutside(event: globalThis.MouseEvent) {
-      if (sortMenuRef.current && !sortMenuRef.current.contains(event.target as Node)) {
-        setSortMenuOpen(false);
-      }
       if (batchBarRef.current && !batchBarRef.current.contains(event.target as Node)) {
         setBatchPopover(null);
       }
@@ -117,7 +72,6 @@ export function TasksView({
   const memberMap = useMemo(() => new Map(members.map((member) => [member.id, member])), [members]);
   const taskMap = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
 
-  // Clean up stale selections if tasks were deleted
   useEffect(() => {
     setSelectedIds((prev) => {
       const next = prev.filter((id) => taskMap.has(id));
@@ -152,26 +106,9 @@ export function TasksView({
     [tasks, onlyMine, selectedProjectFilter, filterTab],
   );
 
-  function sortTasks(list: Task[]): Task[] {
+  // Smart focus sorting by default: unblocked -> priority -> due date
+  function sortSmart(list: Task[]): Task[] {
     return [...list].sort((a, b) => {
-      if (sortMode === "dueDate") {
-        const da = a.dueDate ?? "9999-12-31";
-        const db = b.dueDate ?? "9999-12-31";
-        return da.localeCompare(db) || a.title.localeCompare(b.title);
-      }
-      if (sortMode === "priority") {
-        const pa = a.priority ? (PRIORITY_RANK[a.priority] ?? 3) : 3;
-        const pb = b.priority ? (PRIORITY_RANK[b.priority] ?? 3) : 3;
-        if (pa !== pb) return pa - pb;
-        return (a.dueDate ?? "9999-12-31").localeCompare(b.dueDate ?? "9999-12-31");
-      }
-      if (sortMode === "estimate") {
-        const ea = taskExtras[a.id]?.estimateHours ?? a.estimateHours ?? 0;
-        const eb = taskExtras[b.id]?.estimateHours ?? b.estimateHours ?? 0;
-        if (eb !== ea) return eb - ea;
-        return a.title.localeCompare(b.title);
-      }
-      // smart focus: unblocked before blocked -> overdue/today -> priority -> due date
       const blockA = activeBlockerCount(a) > 0 ? 1 : 0;
       const blockB = activeBlockerCount(b) > 0 ? 1 : 0;
       if (blockA !== blockB) return blockA - blockB;
@@ -183,12 +120,12 @@ export function TasksView({
   }
 
   const activeItems = useMemo(
-    () => sortTasks(filtered.filter((task) => !task.completed)),
-    [filtered, sortMode, taskExtras, taskMap],
+    () => sortSmart(filtered.filter((task) => !task.completed)),
+    [filtered, taskExtras, taskMap],
   );
   const completedItems = useMemo(
-    () => sortTasks(filtered.filter((task) => task.completed)),
-    [filtered, sortMode, taskExtras, taskMap],
+    () => sortSmart(filtered.filter((task) => task.completed)),
+    [filtered, taskExtras, taskMap],
   );
   const orderedVisibleIds = useMemo(
     () => [...activeItems, ...completedItems].map((task) => task.id),
@@ -196,23 +133,26 @@ export function TasksView({
   );
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const activeProject = selectedProjectFilter ? projectMap.get(selectedProjectFilter) : null;
-  const activeSortLabel = SORT_OPTIONS.find((item) => item.id === sortMode)?.label ?? "智能聚焦";
 
-  function handleToggleBatchSelect(event: MouseEvent<HTMLButtonElement>, taskId: string) {
-    event.stopPropagation();
-    if (event.shiftKey && lastPickedId && orderedVisibleIds.includes(lastPickedId)) {
-      const start = orderedVisibleIds.indexOf(lastPickedId);
-      const end = orderedVisibleIds.indexOf(taskId);
-      if (start >= 0 && end >= 0) {
-        const [lo, hi] = start <= end ? [start, end] : [end, start];
-        const range = orderedVisibleIds.slice(lo, hi + 1);
-        setSelectedIds((prev) => Array.from(new Set([...prev, ...range])));
-        setLastPickedId(taskId);
-        return;
+  function handleRowClick(event: MouseEvent<HTMLLIElement>, taskId: string) {
+    if (event.shiftKey || event.ctrlKey || event.metaKey || selectedIds.length > 0) {
+      event.preventDefault();
+      if (event.shiftKey && lastPickedId && orderedVisibleIds.includes(lastPickedId)) {
+        const start = orderedVisibleIds.indexOf(lastPickedId);
+        const end = orderedVisibleIds.indexOf(taskId);
+        if (start >= 0 && end >= 0) {
+          const [lo, hi] = start <= end ? [start, end] : [end, start];
+          const range = orderedVisibleIds.slice(lo, hi + 1);
+          setSelectedIds((prev) => Array.from(new Set([...prev, ...range])));
+          setLastPickedId(taskId);
+          return;
+        }
       }
+      setSelectedIds((prev) => (prev.includes(taskId) ? prev.filter((id) => id !== taskId) : [...prev, taskId]));
+      setLastPickedId(taskId);
+      return;
     }
-    setSelectedIds((prev) => (prev.includes(taskId) ? prev.filter((id) => id !== taskId) : [...prev, taskId]));
-    setLastPickedId(taskId);
+    onSelectTask(taskId);
   }
 
   function handleSelectAllToggle() {
@@ -230,17 +170,12 @@ export function TasksView({
     setBatchPopover(null);
   }
 
+  // Slim 4-element task row: Check circle + Title + Project dot + Due date / Avatar
   function renderTaskRow(task: Task) {
-    const extra = taskExtras[task.id];
     const project = task.projectId ? projectMap.get(task.projectId) : null;
     const member = memberMap.get(task.assigneeId) ?? members[0];
-    const subtasks = extra?.subtasks ?? task.subtasks ?? [];
-    const doneSubtasks = subtasks.filter((item) => item.done).length;
     const blockers = activeBlockerCount(task);
     const due = formatDueBadge(task.dueDate);
-    const est = formatEstimateHours(extra?.estimateHours ?? task.estimateHours);
-    const isMilestone = Boolean(extra?.isMilestone ?? task.isMilestone);
-    const hasRecurrence = Boolean(extra?.recurrence ?? task.recurrence);
     const isSelected = selectedTaskId === task.id;
     const isBatchChecked = selectedSet.has(task.id);
 
@@ -248,20 +183,11 @@ export function TasksView({
       <li
         key={task.id}
         data-task-row={task.id}
-        className={`ff-task-row ${isSelected ? "is-selected" : ""} ${isBatchChecked ? "is-batch-selected" : ""} ${task.completed ? "is-completed" : ""}`}
-        onClick={() => onSelectTask(task.id)}
+        className={`ff-task-row is-slim ${isSelected ? "is-selected" : ""} ${isBatchChecked ? "is-batch-selected" : ""} ${
+          task.completed ? "is-completed" : ""
+        }`}
+        onClick={(event) => handleRowClick(event, task.id)}
       >
-        <button
-          type="button"
-          className={`ff-batch-checkbox ${isBatchChecked ? "is-checked" : ""} ${selectedIds.length > 0 ? "is-visible" : ""}`}
-          aria-label={`选择任务 ${task.title}`}
-          aria-pressed={isBatchChecked}
-          title="多选（支持 Shift 连选）"
-          onClick={(event) => handleToggleBatchSelect(event, task.id)}
-        >
-          {isBatchChecked ? <Check size={11} strokeWidth={2} /> : null}
-        </button>
-
         <button
           type="button"
           className={`ff-check-circle ${task.completed ? "is-checked" : ""} ${task.priority === "high" ? "is-high" : ""}`}
@@ -276,150 +202,55 @@ export function TasksView({
         </button>
 
         <div className="ff-task-main">
-          {isMilestone ? <span className="ff-milestone-diamond" title="里程碑" aria-hidden="true" /> : null}
           <span className="ff-task-title">{task.title}</span>
           {blockers > 0 ? (
             <span className="ff-inline-badge is-warning" title={`被 ${blockers} 项前置任务阻塞`}>
-              <Link2 size={14} strokeWidth={1.5} />
+              <Link2 size={13} strokeWidth={1.5} />
               <span className="ff-mono">{blockers}</span>
             </span>
           ) : null}
-          {hasRecurrence ? (
-            <span className="ff-inline-badge" title="周期重复任务">
-              <Repeat size={13} strokeWidth={1.5} />
-            </span>
-          ) : null}
-          {extra?.sourceNoteId ? (
-            <span className="ff-provenance-chip" title="由闪念流转而来">
-              <span className="ff-flow-rule-mini" aria-hidden="true" />
-              <GitBranch size={12} strokeWidth={1.5} />
-              <span>闪念</span>
-            </span>
-          ) : null}
         </div>
 
-        <div className="ff-task-meta-cols">
-          <span className="ff-meta-project">
-            {project ? (
-              <>
-                <span className="ff-project-dot" style={{ backgroundColor: project.dotColor }} />
-                <span>{project.name}</span>
-              </>
-            ) : (
-              <span className="ff-muted-dash">—</span>
-            )}
-          </span>
-
-          <span className="ff-meta-est ff-mono">{est ?? ""}</span>
-
-          <span className="ff-meta-subtasks ff-mono">
-            {subtasks.length > 0 ? (
-              <>
-                <ListChecks size={14} strokeWidth={1.5} />
-                <span>
-                  {doneSubtasks}/{subtasks.length}
-                </span>
-              </>
-            ) : null}
-          </span>
-
-          <span className={`ff-meta-due ff-mono ${due?.overdue && !task.completed ? "is-overdue" : ""}`}>
-            {due ? due.text : ""}
-          </span>
-        </div>
-
-        <span
-          className="ff-member-chip"
-          title={member ? `${member.name} · ${member.role}` : "未指派"}
-          aria-label={`负责人 ${member?.name ?? "未指派"}`}
-        >
-          {member?.short ?? "我"}
+        <span className="ff-meta-project">
+          {project ? (
+            <>
+              <span className="ff-project-dot" style={{ backgroundColor: project.dotColor }} />
+              <span>{project.name}</span>
+            </>
+          ) : null}
         </span>
+
+        <div className="ff-task-tail">
+          {due ? (
+            <span className={`ff-meta-due ff-mono ${due.overdue && !task.completed ? "is-overdue" : ""}`}>
+              {due.text}
+            </span>
+          ) : null}
+          <span
+            className="ff-member-chip is-compact"
+            title={member ? `${member.name} · ${member.role}` : "未指派"}
+            aria-label={`负责人 ${member?.name ?? "未指派"}`}
+          >
+            {member?.short ?? "我"}
+          </span>
+        </div>
       </li>
     );
   }
 
   return (
     <section className="ff-view-shell ff-tasks-shell" aria-label="待办视图">
-      <div className="ff-subbar">
-        <div className="ff-segmented" role="tablist" aria-label="待办视图筛选">
-          {FILTER_TABS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={filterTab === tab.id}
-              className={`ff-seg-btn ${filterTab === tab.id ? "is-active" : ""}`}
-              onClick={() => onFilterTabChange(tab.id)}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="ff-subbar-right">
-          {activeProject ? (
-            <button type="button" className="ff-filter-chip is-active" onClick={onClearProjectFilter}>
-              <span className="ff-project-dot" style={{ backgroundColor: activeProject.dotColor }} />
-              <span>{activeProject.name} ×</span>
-            </button>
-          ) : null}
-
-          <div className="ff-dropdown-anchor" ref={sortMenuRef}>
-            <button
-              type="button"
-              className="ff-filter-chip"
-              aria-label="任务排序方式"
-              aria-expanded={sortMenuOpen}
-              onClick={() => setSortMenuOpen((prev) => !prev)}
-            >
-              <ArrowUpDown size={13} strokeWidth={1.5} />
-              <span>{activeSortLabel}</span>
-            </button>
-
-            {sortMenuOpen ? (
-              <div className="ff-dropdown-menu" role="menu" aria-label="选择任务排序">
-                {SORT_OPTIONS.map((option) => (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={sortMode === option.id}
-                    className={`ff-dropdown-item ${sortMode === option.id ? "is-active" : ""}`}
-                    onClick={() => {
-                      onSortModeChange(option.id);
-                      setSortMenuOpen(false);
-                    }}
-                  >
-                    <span>{option.label}</span>
-                    {sortMode === option.id ? <Check size={13} strokeWidth={1.8} /> : null}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-          </div>
-
-          <button
-            type="button"
-            className={`ff-filter-chip ${onlyMine ? "is-active" : ""}`}
-            aria-pressed={onlyMine}
-            onClick={() => onOnlyMineChange(!onlyMine)}
-          >
-            <User size={14} strokeWidth={1.5} />
-            <span>只看我的</span>
-          </button>
-
-          <button type="button" className="ff-filter-chip" onClick={onOpenTemplates}>
-            <LayoutTemplate size={14} strokeWidth={1.5} />
-            <span>模板库</span>
-          </button>
-
-          <span className="ff-subbar-count ff-mono">{activeItems.length} 项进行中</span>
-        </div>
-      </div>
-
       <div className="ff-view-scroll ff-tasks-scroll">
         <div className="ff-tasks-container">
+          {activeProject ? (
+            <div className="ff-active-filter-bar">
+              <button type="button" className="ff-filter-chip is-active" onClick={onClearProjectFilter}>
+                <span className="ff-project-dot" style={{ backgroundColor: activeProject.dotColor }} />
+                <span>{activeProject.name} ×</span>
+              </button>
+            </div>
+          ) : null}
+
           {activeItems.length === 0 && completedItems.length === 0 ? (
             <div className="ff-empty-block">
               <p className="ff-empty-title">当前筛选下暂无待办</p>
@@ -501,7 +332,7 @@ export function TasksView({
                   <button
                     type="button"
                     className="ff-dropdown-item"
-                    onClick={() => runBatchPatch({ projectId: null }, "已批量移出项目")}
+                    onClick={() => runBatchPatch({ projectId: null }, "已清除所选任务项目归属")}
                   >
                     <span>无项目</span>
                   </button>
@@ -510,7 +341,7 @@ export function TasksView({
                       key={project.id}
                       type="button"
                       className="ff-dropdown-item"
-                      onClick={() => runBatchPatch({ projectId: project.id }, `已批量移入「${project.name}」`)}
+                      onClick={() => runBatchPatch({ projectId: project.id }, `已移入项目「${project.name}」`)}
                     >
                       <span className="ff-project-dot" style={{ backgroundColor: project.dotColor }} />
                       <span>{project.name}</span>
@@ -530,7 +361,7 @@ export function TasksView({
                 <span>优先级</span>
               </button>
               {batchPopover === "priority" ? (
-                <div className="ff-batch-menu" role="menu" aria-label="批量修改优先级">
+                <div className="ff-batch-menu" role="menu" aria-label="批量设置优先级">
                   {(
                     [
                       { id: "high", label: "高优先级" },
@@ -538,14 +369,14 @@ export function TasksView({
                       { id: "low", label: "低优先级" },
                       { id: null, label: "清除优先级" },
                     ] as const
-                  ).map((item) => (
+                  ).map((opt) => (
                     <button
-                      key={String(item.id)}
+                      key={String(opt.id)}
                       type="button"
                       className="ff-dropdown-item"
-                      onClick={() => runBatchPatch({ priority: item.id }, `已批量设为${item.label}`)}
+                      onClick={() => runBatchPatch({ priority: opt.id }, `已批量设为${opt.label}`)}
                     >
-                      <span>{item.label}</span>
+                      <span>{opt.label}</span>
                     </button>
                   ))}
                 </div>
@@ -559,17 +390,16 @@ export function TasksView({
                 onClick={() => setBatchPopover((prev) => (prev === "column" ? null : "column"))}
               >
                 <Columns3 size={13} strokeWidth={1.5} />
-                <span>看板列</span>
+                <span>列</span>
               </button>
               {batchPopover === "column" ? (
-                <div className="ff-batch-menu" role="menu" aria-label="批量切换看板列">
+                <div className="ff-batch-menu" role="menu" aria-label="批量移动到看板列">
                   {(
                     [
                       { id: "backlog", label: "待排期" },
                       { id: "week", label: "本周待办" },
                       { id: "doing", label: "进行中" },
                       { id: "review", label: "待验收" },
-                      { id: "done", label: "已完成" },
                     ] as const
                   ).map((col) => (
                     <button
@@ -595,22 +425,20 @@ export function TasksView({
                 <span>排期</span>
               </button>
               {batchPopover === "schedule" ? (
-                <div className="ff-batch-menu" role="menu" aria-label="批量设定排期">
+                <div className="ff-batch-menu" role="menu" aria-label="批量调整排期">
                   <button
                     type="button"
                     className="ff-dropdown-item"
-                    onClick={() => runBatchPatch({ startDate: DEMO_TODAY, dueDate: DEMO_TODAY }, "已批量排期至今天")}
+                    onClick={() => runBatchPatch({ startDate: DEMO_TODAY, dueDate: DEMO_TODAY }, "已批量排入今天")}
                   >
-                    <span>设为今天</span>
+                    <span>今天</span>
                   </button>
                   <button
                     type="button"
                     className="ff-dropdown-item"
-                    onClick={() =>
-                      runBatchPatch({ startDate: "2026-11-29", dueDate: "2026-11-29" }, "已批量排期至明天")
-                    }
+                    onClick={() => runBatchPatch({ startDate: null, dueDate: null }, "已批量清除排期")}
                   >
-                    <span>设为明天</span>
+                    <span>清除排期</span>
                   </button>
                 </div>
               ) : null}
@@ -626,7 +454,7 @@ export function TasksView({
               }}
             >
               <CheckCheck size={13} strokeWidth={1.5} />
-              <span>批量完成</span>
+              <span>完成</span>
             </button>
 
             <button
@@ -651,7 +479,7 @@ export function TasksView({
                 setBatchPopover(null);
               }}
             >
-              <X size={14} strokeWidth={1.5} />
+              <X size={13} strokeWidth={1.5} />
             </button>
           </div>
         </div>

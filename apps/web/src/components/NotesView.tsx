@@ -7,6 +7,7 @@ interface NotesViewProps {
   notes: Note[];
   tasks: Task[];
   bills: Bill[];
+  filterTab: NoteFilterTab;
   selectedNoteId: string | null;
   onSelectNote: (noteId: string) => void;
   onTogglePin: (note: Note) => void;
@@ -16,17 +17,11 @@ interface NotesViewProps {
   onFocusCapture: () => void;
 }
 
-const NOTE_TABS: { id: NoteFilterTab; label: string }[] = [
-  { id: "all", label: "全部" },
-  { id: "pinned", label: "已置顶" },
-  { id: "inbox", label: "待整理" },
-  { id: "converted", label: "已流转" },
-];
-
 export function NotesView({
   notes,
   tasks,
   bills,
+  filterTab,
   selectedNoteId,
   onSelectNote,
   onTogglePin,
@@ -35,7 +30,6 @@ export function NotesView({
   onJumpToConverted,
   onFocusCapture,
 }: NotesViewProps) {
-  const [filterTab, setFilterTab] = useState<NoteFilterTab>("all");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
 
   const taskMap = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
@@ -63,39 +57,22 @@ export function NotesView({
 
   return (
     <section className="ff-view-shell" aria-label="闪念箱视图">
-      <div className="ff-subbar">
-        <div className="ff-segmented" role="tablist" aria-label="闪念筛选">
-          {NOTE_TABS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={filterTab === tab.id}
-              className={`ff-seg-btn ${filterTab === tab.id ? "is-active" : ""}`}
-              onClick={() => setFilterTab(tab.id)}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="ff-subbar-right">
-          {allTags.slice(0, 4).map((tag) => (
-            <button
-              key={tag}
-              type="button"
-              className={`ff-filter-chip ${selectedTag === tag ? "is-active" : ""}`}
-              onClick={() => setSelectedTag(selectedTag === tag ? null : tag)}
-            >
-              #{tag}
-            </button>
-          ))}
-          <span className="ff-subbar-count ff-mono">{filtered.length} 条</span>
-        </div>
-      </div>
-
       <div className="ff-view-scroll ff-notes-scroll">
         <div className="ff-notes-container">
+          {allTags.length > 0 ? (
+            <div className="ff-notes-tag-strip" role="group" aria-label="标签过滤">
+              {allTags.slice(0, 6).map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  className={`ff-filter-chip ${selectedTag === tag ? "is-active" : ""}`}
+                  onClick={() => setSelectedTag(selectedTag === tag ? null : tag)}
+                >
+                  #{tag}
+                </button>
+              ))}
+            </div>
+          ) : null}
           {filtered.length === 0 ? (
             <div className="ff-empty-block">
               <p className="ff-empty-title">暂无闪念记录</p>

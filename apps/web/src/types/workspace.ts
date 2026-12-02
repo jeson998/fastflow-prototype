@@ -13,7 +13,9 @@ import {
   type WorkspaceFinanceRole,
 } from "@fastflow/domain";
 
-export type WorkspaceView = "tasks" | "board" | "schedule" | "ledger" | "notes";
+export type WorkspaceView = "tasks" | "board" | "ledger" | "notes";
+export type KanbanDisplayMode = "flat" | "member" | "week";
+export type LedgerMainTab = "stream" | "reports";
 export type HostMode = "desktop-panel" | "web";
 export type TaskFilterTab = "today" | "week" | "inbox" | "all";
 export type TaskSortMode = "smart" | "dueDate" | "priority" | "estimate";

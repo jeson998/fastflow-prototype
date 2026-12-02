@@ -14,6 +14,19 @@ export type LegacyReimbursementStatus = "pending" | "approving" | "payout" | "ap
 
 export type BillReimbursementStatus = CanonicalReimbursementStatus | LegacyReimbursementStatus;
 
+export interface BillReceiptAttachment {
+  id: string;
+  sha256: string;
+  mime: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
+  thumbDataUrl: string;
+  localPath?: string;
+  remoteKey?: string;
+  createdAt: string;
+}
+
 export interface Bill {
   id: BillId;
   title: string;
@@ -42,6 +55,7 @@ export interface Bill {
   paidAt?: string;
   reconciledAt?: string;
   updatedAt?: string;
+  receipts?: BillReceiptAttachment[];
 }
 
 export interface CreateBillInput {
@@ -67,4 +81,5 @@ export interface CreateBillInput {
   approvedAt?: string;
   paidAt?: string;
   reconciledAt?: string;
+  receipts?: BillReceiptAttachment[];
 }

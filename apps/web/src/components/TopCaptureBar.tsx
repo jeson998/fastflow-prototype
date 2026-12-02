@@ -1,19 +1,8 @@
 import { BILL_FLOW_LABELS } from "@fastflow/domain";
 import type { CaptureResult } from "@fastflow/ai";
-import type { ThemeMode } from "@fastflow/ui";
-import {
-  ArrowRight,
-  CornerDownLeft,
-  Maximize2,
-  Moon,
-  PanelLeftClose,
-  PictureInPicture2,
-  Pin,
-  PinOff,
-  Search,
-  Sun,
-} from "lucide-react";
-import type { FormEvent, MouseEvent, RefObject } from "react";
+import { ArrowRight, CornerDownLeft, ImagePlus, PanelLeftClose, Pin, PinOff, Search } from "lucide-react";
+import { useRef } from "react";
+import type { ClipboardEvent, FormEvent, MouseEvent, ReactNode, RefObject } from "react";
 import { startWindowDragging } from "../bridge/tauri";
 import type { HostMode, WorkspaceView } from "../types/workspace";
 import { formatEstimateHours, formatRecurrenceLabel, formatSignedMoney } from "../utils/format";
@@ -25,31 +14,28 @@ interface TopCaptureBarProps {
   isNativePanel?: boolean;
   pinned?: boolean;
   activeView: WorkspaceView;
-  theme: ThemeMode;
+  headerControls?: ReactNode;
   inputRef: RefObject<HTMLInputElement | null>;
   value: string;
   overrideKind: CaptureOverride;
   parsed: CaptureResult | null;
   error: string;
   captureToast: string;
-  onSelectView: (view: WorkspaceView) => void;
   onChange: (value: string) => void;
   onOverrideChange: (kind: CaptureOverride) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onAttachImages?: (files: FileList | File[]) => void;
   onOpenCommand: () => void;
-  onToggleTheme: () => void;
-  onToggleHost: () => void;
   onTogglePin?: () => void;
   onCollapsePanel: () => void;
 }
 
-const VIEW_TABS: readonly { id: WorkspaceView; label: string }[] = [
-  { id: "tasks", label: "待办" },
-  { id: "board", label: "看板" },
-  { id: "schedule", label: "排期" },
-  { id: "notes", label: "闪念" },
-  { id: "ledger", label: "账本" },
-];
+const VIEW_TITLES: Record<WorkspaceView, string> = {
+  tasks: "待办",
+  board: "看板",
+  ledger: "账本",
+  notes: "闪念",
+};
 
 const PRIORITY_LABEL: Record<string, string> = {
   high: "高优",
@@ -62,23 +48,23 @@ export function TopCaptureBar({
   isNativePanel = false,
   pinned = false,
   activeView,
-  theme,
+  headerControls,
   inputRef,
   value,
   overrideKind,
   parsed,
   error,
   captureToast,
-  onSelectView,
   onChange,
   onOverrideChange,
   onSubmit,
+  onAttachImages,
   onOpenCommand,
-  onToggleTheme,
-  onToggleHost,
   onTogglePin,
   onCollapsePanel,
 }: TopCaptureBarProps) {
+  const imageFileRef = useRef<HTMLInputElement>(null);
+
   const effectiveKind =
     overrideKind !== "auto"
       ? overrideKind
@@ -93,30 +79,35 @@ export function TopCaptureBar({
   function handleTopbarMouseDown(event: MouseEvent<HTMLDivElement>) {
     if (!isNativePanel || event.button !== 0 || event.detail !== 1) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest("button, input, textarea, a, form")) return;
+    if (target?.closest("button, input, textarea, a, form, [role='menu'], [role='dialog']")) return;
     event.preventDefault();
     startWindowDragging();
+  }
+
+  function handlePaste(event: ClipboardEvent<HTMLInputElement>) {
+    if (!onAttachImages) return;
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      event.preventDefault();
+      onAttachImages(files);
+    }
   }
 
   return (
     <header className="ff-topbar-wrap">
       <div className={`ff-topbar ${isNativePanel ? "is-draggable" : ""}`} onMouseDown={handleTopbarMouseDown}>
-        <nav className="ff-topbar-nav" aria-label="主视图切换">
-          {VIEW_TABS.map((tab) => {
-            const active = activeView === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                className={`ff-topbar-tab ${active ? "is-active" : ""}`}
-                aria-current={active ? "page" : undefined}
-                onClick={() => onSelectView(tab.id)}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </nav>
+        <div className="ff-topbar-left">
+          <h1 className="ff-header-title">{VIEW_TITLES[activeView]}</h1>
+          {headerControls ? <div className="ff-header-controls">{headerControls}</div> : null}
+        </div>
 
         <form className="ff-capture-form" onSubmit={onSubmit}>
           <div className="ff-capture-input-shell">
@@ -127,12 +118,39 @@ export function TopCaptureBar({
               aria-label="全局自然语言捕获"
               value={value}
               onChange={(event) => onChange(event.target.value)}
-              placeholder="捕获任务、闪念或账单（#项目 @成员 !高 ~2h 每周 分号拆多条）"
+              onPaste={handlePaste}
+              placeholder="记一件事、贴张票据截图，或直接说“昨天吃饭420老张垫的”…"
               autoComplete="off"
             />
+            {onAttachImages ? (
+              <>
+                <button
+                  type="button"
+                  className="ff-capture-attach-btn"
+                  title="贴图或选择票据图片 (Ctrl+V)"
+                  aria-label="选择票据图片"
+                  onClick={() => imageFileRef.current?.click()}
+                >
+                  <ImagePlus size={14} strokeWidth={1.5} />
+                </button>
+                <input
+                  ref={imageFileRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  hidden
+                  onChange={(event) => {
+                    if (event.target.files?.length) {
+                      onAttachImages(event.target.files);
+                      event.target.value = "";
+                    }
+                  }}
+                />
+              </>
+            ) : null}
             {value.trim() ? (
               <button type="submit" className="ff-capture-submit" aria-label="提交捕获">
-                <span>创建</span>
+                <span>{effectiveKind === "bill" ? "预览" : "写入"}</span>
                 <CornerDownLeft size={14} strokeWidth={1.5} />
               </button>
             ) : (
@@ -151,37 +169,9 @@ export function TopCaptureBar({
         <div className="ff-topbar-actions">
           <button
             type="button"
-            className="ff-topbar-pill-btn"
-            onClick={onToggleTheme}
-            title={theme === "light" ? "切换为 Warm Graphite 深色" : "切换为 Warm Paper 浅色"}
-            aria-label="切换双主题"
-          >
-            {theme === "light" ? <Moon size={16} strokeWidth={1.5} /> : <Sun size={16} strokeWidth={1.5} />}
-            <span className="ff-topbar-btn-label">{theme === "light" ? "暖纸" : "石墨"}</span>
-          </button>
-
-          {!isNativePanel ? (
-            <button
-              type="button"
-              className="ff-topbar-pill-btn"
-              onClick={onToggleHost}
-              title={hostMode === "desktop-panel" ? "切换为 Web 全屏工作台" : "切换为桌面随呼随隐浮窗"}
-              aria-label="切换宿主形态"
-            >
-              {hostMode === "desktop-panel" ? (
-                <Maximize2 size={16} strokeWidth={1.5} />
-              ) : (
-                <PictureInPicture2 size={16} strokeWidth={1.5} />
-              )}
-              <span className="ff-topbar-btn-label">{hostMode === "desktop-panel" ? "全屏" : "浮窗"}</span>
-            </button>
-          ) : null}
-
-          <button
-            type="button"
             className="ff-icon-btn-sm"
             onClick={onOpenCommand}
-            title="全局搜索 (Ctrl+K)"
+            title="全局搜索与命令 (Ctrl+K)"
             aria-label="搜索"
           >
             <Search size={16} strokeWidth={1.5} />
@@ -192,8 +182,8 @@ export function TopCaptureBar({
               type="button"
               className={`ff-icon-btn-sm ${pinned ? "is-pinned" : ""}`}
               onClick={onTogglePin}
-              title={pinned ? "已置顶锁定（失焦不自动隐藏）" : "置顶锁定窗口"}
-              aria-label={pinned ? "取消置顶锁定" : "置顶锁定"}
+              title={pinned ? "已置顶悬浮 (Always-on-Top)" : "置顶悬浮 (Always-on-Top)"}
+              aria-label={pinned ? "取消置顶悬浮" : "置顶悬浮"}
               aria-pressed={pinned}
             >
               {pinned ? <PinOff size={16} strokeWidth={1.5} /> : <Pin size={16} strokeWidth={1.5} />}
@@ -205,7 +195,7 @@ export function TopCaptureBar({
               type="button"
               className="ff-icon-btn-sm"
               onClick={onCollapsePanel}
-              title="收起桌面浮窗 (Esc)"
+              title="收起桌面面板 (Esc)"
               aria-label="收起面板"
             >
               <PanelLeftClose size={16} strokeWidth={1.5} />
@@ -298,7 +288,7 @@ export function TopCaptureBar({
             ) : null}
           </div>
 
-          <span className="ff-runway-hint">回车写入</span>
+          <span className="ff-runway-hint">{effectiveKind === "bill" ? "回车进入确认预览" : "回车写入"}</span>
         </div>
       ) : null}
     </header>

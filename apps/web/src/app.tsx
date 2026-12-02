@@ -3,6 +3,7 @@ import { createBill, createNote, createTask } from "@fastflow/application";
 import {
   DEFAULT_FINANCE_BUDGETS,
   canCreateBill,
+  canViewTeamFinance,
   createNextRecurringTask,
   exportBillsToCsv,
   isReimbursementPending,
@@ -16,6 +17,7 @@ import {
   type Note,
   type Task,
   type TaskColumn,
+  type TaskComment,
   type WorkspaceFinanceRole,
 } from "@fastflow/domain";
 import { exportWorkspace, importWorkspace } from "@fastflow/storage";
@@ -27,7 +29,7 @@ import {
   type WorkspaceSummary,
 } from "@fastflow/sync";
 import type { ThemeMode } from "@fastflow/ui";
-import { Undo2, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Inbox, Plus, Undo2, User, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createWorkspaceStorage, DEFAULT_API_URL, readLocalApiUrl, readLocalMetaStore } from "./bridge/storage";
@@ -52,11 +54,9 @@ import { ContextInspector } from "./components/ContextInspector";
 import { Dock } from "./components/Dock";
 import { DockWindow } from "./components/DockWindow";
 import { KanbanView, type KanbanTaskPatch } from "./components/KanbanView";
-import { KeycapBar } from "./components/KeycapBar";
 import { LedgerView } from "./components/LedgerView";
 import { NotesView } from "./components/NotesView";
 import { QuickBillModal, type QuickBillSubmitPayload } from "./components/QuickBillModal";
-import { ScheduleView } from "./components/ScheduleView";
 import { SpotlightCaptureBar, SpotlightCaptureWindow } from "./components/SpotlightCaptureWindow";
 import { SyncPopover } from "./components/SyncPopover";
 import { TemplatesModal } from "./components/TemplatesModal";
@@ -69,18 +69,29 @@ import {
   type BillExtra,
   type HostMode,
   type InspectorSelection,
+  type KanbanDisplayMode,
+  type LedgerMainTab,
   type LedgerPeriodMode,
   type LedgerScope,
   type LedgerTypeFilter,
+  type NoteFilterTab,
   type ReimbursementStatus,
   type TaskExtra,
   type TaskFilterTab,
-  type TaskSortMode,
   type TaskTemplate,
   type WorkspaceMetaStore,
   type WorkspaceView,
 } from "./types/workspace";
-import { DEMO_MONTH, DEMO_TODAY, diffDays, resolveDueTextToDate } from "./utils/format";
+import {
+  DEMO_MONTH,
+  DEMO_TODAY,
+  diffDays,
+  formatMonthLabel,
+  formatQuarterLabel,
+  resolveDueTextToDate,
+  shiftMonth,
+  shiftQuarter,
+} from "./utils/format";
 
 const THEME_STORAGE_KEY = "fastflow.theme.v1";
 const HOST_STORAGE_KEY = "fastflow.host.v1";
@@ -304,14 +315,21 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
   const [view, setView] = useState<WorkspaceView>("tasks");
   const [taskFilterTab, setTaskFilterTab] = useState<TaskFilterTab>("today");
-  const [taskSortMode, setTaskSortMode] = useState<TaskSortMode>("smart");
   const [onlyMine, setOnlyMine] = useState(false);
   const [selectedProjectFilter, setSelectedProjectFilter] = useState<string | null>(null);
+  const [kanbanDisplayMode, setKanbanDisplayMode] = useState<KanbanDisplayMode>("flat");
+  const [kanbanMemberFilter, setKanbanMemberFilter] = useState<string>("all");
+  const [kanbanBacklogOpen, setKanbanBacklogOpen] = useState(false);
+  const [kanbanProjectMenuOpen, setKanbanProjectMenuOpen] = useState(false);
+  const [kanbanDragHoverMemberId, setKanbanDragHoverMemberId] = useState<string | null>(null);
+  const [noteFilterTab, setNoteFilterTab] = useState<NoteFilterTab>("all");
 
   const [ledgerScope, setLedgerScope] = useState<LedgerScope>("team");
   const [ledgerProjectId, setLedgerProjectId] = useState<string>("p-core");
+  const [ledgerProjectMenuOpen, setLedgerProjectMenuOpen] = useState(false);
   const [ledgerMonth, setLedgerMonth] = useState<string>(DEMO_MONTH);
   const [ledgerPeriodMode, setLedgerPeriodMode] = useState<LedgerPeriodMode>("month");
+  const [ledgerMainTab, setLedgerMainTab] = useState<LedgerMainTab>("stream");
   const [ledgerTypeFilter, setLedgerTypeFilter] = useState<LedgerTypeFilter>("all");
 
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -502,8 +520,10 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     void listenPanelCommand((cmd) => {
       if (!active) return;
       if (cmd.kind === "select-view") {
-        lastSizeGroupRef.current = cmd.view === "board" ? "kanban" : "workspace";
-        setView(cmd.view === "schedule" ? "board" : cmd.view);
+        const mappedView: WorkspaceView =
+          cmd.view === "board" || cmd.view === "ledger" || cmd.view === "notes" ? cmd.view : "tasks";
+        lastSizeGroupRef.current = mappedView === "board" ? "kanban" : "workspace";
+        setView(mappedView);
         setSelection(null);
       } else if (cmd.kind === "capture") {
         requestAnimationFrame(() => captureInputRef.current?.focus());
@@ -546,7 +566,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       } else if (payload.kind === "open-search") {
         setCommandOpen(true);
       } else if (payload.kind === "select-view") {
-        setView(payload.view === "schedule" ? "board" : payload.view);
+        const mappedView: WorkspaceView =
+          payload.view === "board" || payload.view === "ledger" || payload.view === "notes" ? payload.view : "tasks";
+        setView(mappedView);
       } else if (payload.kind === "workspace-changed") {
         void loadWorkspace({ preserveSyncStatus: true });
       }
@@ -565,7 +587,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
 
   useEffect(() => {
     if (!isNativePanel) return;
-    const nextGroup: "workspace" | "kanban" = view === "board" || view === "schedule" ? "kanban" : "workspace";
+    const nextGroup: "workspace" | "kanban" = view === "board" ? "kanban" : "workspace";
     if (lastSizeGroupRef.current === nextGroup) return;
     lastSizeGroupRef.current = nextGroup;
     void panelSetSizeGroup(nextGroup);
@@ -751,8 +773,10 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     if (parsed.kind === "command") {
       const cmd = parsed.command ?? "";
       if (cmd === "kanban" || cmd === "board") setView("board");
-      else if (cmd === "schedule" || cmd === "排期") setView("board");
-      else if (cmd === "templates" || cmd === "模板") setTemplatesOpen(true);
+      else if (cmd === "schedule" || cmd === "排期") {
+        setView("board");
+        setKanbanDisplayMode("week");
+      } else if (cmd === "templates" || cmd === "模板") setTemplatesOpen(true);
       else if (cmd === "ledger" || cmd === "bill") setView("ledger");
       else if (cmd === "notes" || cmd === "note") setView("notes");
       else if (cmd === "tasks" || cmd === "today") setView("tasks");
@@ -1457,7 +1481,63 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     });
   }
 
-  async function quickCreateColumnTask(title: string, column: Exclude<TaskColumn, null>, patch?: KanbanTaskPatch) {
+  async function assignTask(taskId: string, assigneeId: string, moveToWeek = false) {
+    const beforeTasks = cloneTasks(tasksRef.current);
+    const beforeTaskExtras = cloneTaskExtras(metaRef.current.taskExtras);
+    const target = beforeTasks.find((item) => item.id === taskId);
+    if (!target) return;
+    const targetMember = metaRef.current.members.find((m) => m.id === assigneeId);
+    const nextColumn = moveToWeek ? "week" : target.column;
+    const updated = attachTaskExtra(
+      {
+        ...target,
+        assigneeId,
+        column: nextColumn,
+        completed: nextColumn === "done",
+        updatedAt: new Date().toISOString(),
+        version: target.version + 1,
+        deviceId: sessionRef.current?.deviceId ?? target.deviceId,
+      },
+      beforeTaskExtras[target.id],
+    );
+    await taskRepository.save(updated);
+    const nextTasks = beforeTasks.map((item) => (item.id === updated.id ? updated : item));
+    setTasks(nextTasks);
+    tasksRef.current = nextTasks;
+    await enqueueChange("task", updated);
+    const memberLabel = targetMember?.name ?? assigneeId;
+    pushUndoHistory({
+      label: moveToWeek ? `已指派给 ${memberLabel} 并移入本周待办` : `已转派给 ${memberLabel}`,
+      beforeTasks,
+      beforeTaskExtras,
+      afterTasks: cloneTasks(nextTasks),
+      afterTaskExtras: cloneTaskExtras(beforeTaskExtras),
+    });
+  }
+
+  async function quickCommentTask(taskId: string, content: string) {
+    const target = tasksRef.current.find((item) => item.id === taskId);
+    if (!target) return;
+    const existingExtra = metaRef.current.taskExtras[taskId];
+    const existingComments = existingExtra?.comments ?? target.comments ?? [];
+    const entry: TaskComment = {
+      id: `cmt-${Date.now()}`,
+      authorId: currentMember.id,
+      authorName: currentMember.name,
+      content,
+      createdAt: new Date().toISOString(),
+    };
+    const nextComments = [...existingComments, entry];
+    await updateTask({ ...target, comments: nextComments }, { comments: nextComments });
+    showToast("已发送简评");
+  }
+
+  async function quickCreateColumnTask(
+    title: string,
+    column: Exclude<TaskColumn, null>,
+    patch?: KanbanTaskPatch & { dueDate?: string | null },
+  ) {
+    const dueDate = patch && "dueDate" in patch ? (patch.dueDate ?? null) : column === "week" ? DEMO_TODAY : null;
     const created = await createTask(
       {
         title,
@@ -1465,7 +1545,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         projectId: patch && "projectId" in patch ? (patch.projectId ?? null) : selectedProjectFilter,
         priority: patch?.priority ?? null,
         column,
-        dueDate: column === "week" ? DEMO_TODAY : null,
+        dueDate,
       },
       {
         taskRepository,
@@ -1477,7 +1557,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     const extra: TaskExtra = {
       subtasks: [],
       blockedByIds: [],
-      startDate: DEMO_TODAY,
+      startDate: dueDate ?? DEMO_TODAY,
       estimateHours: null,
       isMilestone: false,
       recurrence: null,
@@ -2177,7 +2257,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     }
     setPanelOpen(true);
     if (next.type === "task") {
-      if (view !== "tasks" && view !== "board" && view !== "schedule") setView("tasks");
+      if (view !== "tasks" && view !== "board") setView("tasks");
     } else if (next.type === "bill") {
       setView("ledger");
     } else if (next.type === "note") {
@@ -2222,7 +2302,350 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     }
     return { ...base, projectBudgets };
   }, [meta.budgetConfig, meta.projects]);
-  const isBoardWide = hostMode === "desktop-panel" && (view === "board" || view === "schedule");
+  const isBoardWide = hostMode === "desktop-panel" && view === "board";
+
+  const backlogCount = useMemo(
+    () =>
+      tasks.filter(
+        (t) =>
+          !t.completed && t.column === "backlog" && (!selectedProjectFilter || t.projectId === selectedProjectFilter),
+      ).length,
+    [tasks, selectedProjectFilter],
+  );
+
+  const memberDoingCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of tasks) {
+      if (t.completed || t.column !== "doing") continue;
+      if (selectedProjectFilter && t.projectId !== selectedProjectFilter) continue;
+      map.set(t.assigneeId, (map.get(t.assigneeId) ?? 0) + 1);
+    }
+    return map;
+  }, [tasks, selectedProjectFilter]);
+
+  const canViewTeam = canViewTeamFinance(activeRole);
+  const ledgerActiveProject = meta.projects.find((p) => p.id === ledgerProjectId) ?? meta.projects[0];
+  const ledgerPeriodLabel =
+    ledgerPeriodMode === "quarter" ? formatQuarterLabel(ledgerMonth) : formatMonthLabel(ledgerMonth);
+  const kanbanSelectedProject = selectedProjectFilter
+    ? (meta.projects.find((p) => p.id === selectedProjectFilter) ?? null)
+    : null;
+
+  const headerControls = (() => {
+    if (view === "tasks") {
+      return (
+        <>
+          <div className="ff-segmented" role="tablist" aria-label="待办视图筛选">
+            {(
+              [
+                { id: "today", label: "今天" },
+                { id: "week", label: "本周" },
+                { id: "inbox", label: "收件箱" },
+                { id: "all", label: "全部" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={taskFilterTab === tab.id}
+                className={`ff-seg-btn ${taskFilterTab === tab.id ? "is-active" : ""}`}
+                onClick={() => setTaskFilterTab(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className={`ff-filter-chip ${onlyMine ? "is-active" : ""}`}
+            aria-pressed={onlyMine}
+            onClick={() => setOnlyMine((prev) => !prev)}
+          >
+            <User size={13} strokeWidth={1.5} />
+            <span>我的</span>
+          </button>
+        </>
+      );
+    }
+
+    if (view === "board") {
+      return (
+        <>
+          <button
+            type="button"
+            className={`ff-filter-chip ${kanbanBacklogOpen ? "is-active" : ""}`}
+            aria-label="打开待排期托盘"
+            aria-expanded={kanbanBacklogOpen}
+            onClick={() => setKanbanBacklogOpen((prev) => !prev)}
+          >
+            <Inbox size={13} strokeWidth={1.5} />
+            <span>待排期</span>
+            <span className="ff-mono">{backlogCount}</span>
+          </button>
+
+          <div className="ff-team-avatar-bar" role="group" aria-label="团队头像负载与拖放转派栏">
+            <button
+              type="button"
+              className={`ff-avatar-filter-pill ${kanbanMemberFilter === "all" ? "is-active" : ""}`}
+              onClick={() => setKanbanMemberFilter("all")}
+            >
+              全部
+            </button>
+            {meta.members.map((member) => {
+              const doing = memberDoingCounts.get(member.id) ?? 0;
+              const isBusy = doing >= 3;
+              const isSelected = kanbanMemberFilter === member.id;
+              const isDropOver = kanbanDragHoverMemberId === member.id;
+              return (
+                <button
+                  key={member.id}
+                  type="button"
+                  data-drop-member={member.id}
+                  className={`ff-avatar-load-pill ${isSelected ? "is-active" : ""} ${isBusy ? "is-busy" : ""} ${
+                    isDropOver ? "is-drop-hover" : ""
+                  }`}
+                  title={`${member.name} · 进行中 ${doing} 项（点击过滤 / 拖卡片到此转派）`}
+                  aria-label={`过滤或转派给 ${member.name}`}
+                  aria-pressed={isSelected}
+                  onClick={() => setKanbanMemberFilter(isSelected ? "all" : member.id)}
+                >
+                  <span className="ff-mini-dot-avatar">{member.short}</span>
+                  <span className="ff-avatar-load-count ff-mono">{doing}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="ff-project-dropdown">
+            <button
+              type="button"
+              className={`ff-filter-chip ${kanbanSelectedProject ? "is-active" : ""}`}
+              aria-label="按项目筛选看板"
+              aria-expanded={kanbanProjectMenuOpen}
+              onClick={() => setKanbanProjectMenuOpen((prev) => !prev)}
+            >
+              {kanbanSelectedProject ? (
+                <span className="ff-project-dot" style={{ backgroundColor: kanbanSelectedProject.dotColor }} />
+              ) : null}
+              <span>{kanbanSelectedProject ? kanbanSelectedProject.name : "项目"}</span>
+              <ChevronDown size={12} strokeWidth={1.5} />
+            </button>
+            {kanbanProjectMenuOpen ? (
+              <div className="ff-project-dropdown-menu" role="menu" aria-label="选择看板项目">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`ff-project-dropdown-item ${selectedProjectFilter === null ? "is-active" : ""}`}
+                  onClick={() => {
+                    setSelectedProjectFilter(null);
+                    setKanbanProjectMenuOpen(false);
+                  }}
+                >
+                  <span>全部项目</span>
+                </button>
+                {meta.projects.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="menuitem"
+                    className={`ff-project-dropdown-item ${selectedProjectFilter === p.id ? "is-active" : ""}`}
+                    onClick={() => {
+                      setSelectedProjectFilter(p.id);
+                      setKanbanProjectMenuOpen(false);
+                    }}
+                  >
+                    <span className="ff-project-dot" style={{ backgroundColor: p.dotColor }} />
+                    <span>{p.name}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="ff-segmented" role="tablist" aria-label="看板视图模式">
+            {(
+              [
+                { id: "flat", label: "平铺" },
+                { id: "member", label: "按成员" },
+                { id: "week", label: "本周" },
+              ] as const
+            ).map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                role="tab"
+                aria-selected={kanbanDisplayMode === mode.id}
+                className={`ff-seg-btn ${kanbanDisplayMode === mode.id ? "is-active" : ""}`}
+                onClick={() => setKanbanDisplayMode(mode.id)}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
+        </>
+      );
+    }
+
+    if (view === "ledger") {
+      return (
+        <>
+          {canViewTeam ? (
+            <div className="ff-segmented" role="tablist" aria-label="账本作用域">
+              {(
+                [
+                  { id: "personal", label: "个人" },
+                  { id: "team", label: "团队" },
+                  { id: "project", label: "项目" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={ledgerScope === opt.id}
+                  className={`ff-seg-btn ${ledgerScope === opt.id ? "is-active" : ""}`}
+                  onClick={() => setLedgerScope(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          {canViewTeam && ledgerScope === "project" ? (
+            <div className="ff-project-dropdown">
+              <button
+                type="button"
+                className="ff-filter-chip is-active"
+                aria-label="切换账本项目"
+                aria-expanded={ledgerProjectMenuOpen}
+                onClick={() => setLedgerProjectMenuOpen((prev) => !prev)}
+              >
+                <span
+                  className="ff-project-dot"
+                  style={{ backgroundColor: ledgerActiveProject?.dotColor ?? "var(--ff-accent)" }}
+                />
+                <span>{ledgerActiveProject?.name ?? "项目"}</span>
+                <ChevronDown size={12} strokeWidth={1.5} />
+              </button>
+              {ledgerProjectMenuOpen ? (
+                <div className="ff-project-dropdown-menu" role="menu" aria-label="选择账本项目">
+                  {meta.projects.map((project) => (
+                    <button
+                      key={project.id}
+                      type="button"
+                      role="menuitem"
+                      className={`ff-project-dropdown-item ${ledgerProjectId === project.id ? "is-active" : ""}`}
+                      onClick={() => {
+                        setLedgerProjectId(project.id);
+                        setLedgerProjectMenuOpen(false);
+                      }}
+                    >
+                      <span className="ff-project-dot" style={{ backgroundColor: project.dotColor }} />
+                      <span>{project.name}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="ff-month-nav" aria-label="账期切换">
+            <button
+              type="button"
+              className="ff-icon-btn-xs"
+              aria-label={ledgerPeriodMode === "quarter" ? "上一季度" : "上一个月"}
+              onClick={() =>
+                setLedgerMonth(
+                  ledgerPeriodMode === "quarter" ? shiftQuarter(ledgerMonth, -1) : shiftMonth(ledgerMonth, -1),
+                )
+              }
+            >
+              <ChevronLeft size={13} strokeWidth={1.5} />
+            </button>
+            <button
+              type="button"
+              className="ff-month-label ff-mono"
+              title="点击切换按月 / 按季"
+              onClick={() => setLedgerPeriodMode((m) => (m === "month" ? "quarter" : "month"))}
+            >
+              {ledgerPeriodLabel}
+            </button>
+            <button
+              type="button"
+              className="ff-icon-btn-xs"
+              aria-label={ledgerPeriodMode === "quarter" ? "下一季度" : "下一个月"}
+              onClick={() =>
+                setLedgerMonth(
+                  ledgerPeriodMode === "quarter" ? shiftQuarter(ledgerMonth, 1) : shiftMonth(ledgerMonth, 1),
+                )
+              }
+            >
+              <ChevronRight size={13} strokeWidth={1.5} />
+            </button>
+          </div>
+
+          <div className="ff-segmented" role="tablist" aria-label="账本主视图">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={ledgerMainTab === "stream"}
+              className={`ff-seg-btn ${ledgerMainTab === "stream" ? "is-active" : ""}`}
+              onClick={() => setLedgerMainTab("stream")}
+            >
+              流水
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={ledgerMainTab === "reports"}
+              className={`ff-seg-btn ${ledgerMainTab === "reports" ? "is-active" : ""}`}
+              onClick={() => setLedgerMainTab("reports")}
+            >
+              报表
+            </button>
+          </div>
+
+          {canCreateBill(activeRole) ? (
+            <button
+              type="button"
+              className="ff-ledger-quick-btn"
+              aria-label="记一笔"
+              onClick={() => setQuickBillOpen(true)}
+            >
+              <Plus size={13} strokeWidth={1.5} />
+              <span>记一笔</span>
+            </button>
+          ) : null}
+        </>
+      );
+    }
+
+    return (
+      <div className="ff-segmented" role="tablist" aria-label="闪念筛选">
+        {(
+          [
+            { id: "all", label: "全部" },
+            { id: "pinned", label: "置顶" },
+            { id: "inbox", label: "待整理" },
+            { id: "converted", label: "已流转" },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={noteFilterTab === tab.id}
+            className={`ff-seg-btn ${noteFilterTab === tab.id ? "is-active" : ""}`}
+            onClick={() => setNoteFilterTab(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+    );
+  })();
 
   return (
     <div
@@ -2327,18 +2750,13 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
             isNativePanel={isNativePanel}
             pinned={pinned}
             activeView={view}
-            theme={theme}
+            headerControls={headerControls}
             inputRef={captureInputRef}
             value={captureText}
             overrideKind={captureOverride}
             parsed={parsedCapture}
             error={captureError}
             captureToast={captureToast}
-            onSelectView={(nextView) => {
-              setView(nextView);
-              setPanelOpen(true);
-              setSelection(null);
-            }}
             onChange={(next) => {
               setCaptureText(next);
               setCaptureOverride("auto");
@@ -2347,8 +2765,6 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
             onOverrideChange={setCaptureOverride}
             onSubmit={(event) => void handleCaptureSubmit(event)}
             onOpenCommand={() => setCommandOpen(true)}
-            onToggleTheme={() => setThemePreference(theme === "light" ? "dark" : "light")}
-            onToggleHost={() => setHostMode((prev) => (prev === "desktop-panel" ? "web" : "desktop-panel"))}
             onTogglePin={() => {
               void panelTogglePin().then((next) => {
                 if (typeof next === "boolean") setPinned(next);
@@ -2423,13 +2839,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                   projects={meta.projects}
                   members={meta.members}
                   filterTab={taskFilterTab}
-                  sortMode={taskSortMode}
                   onlyMine={onlyMine}
                   selectedProjectFilter={selectedProjectFilter}
                   selectedTaskId={selection?.type === "task" ? selection.id : null}
-                  onFilterTabChange={setTaskFilterTab}
-                  onSortModeChange={setTaskSortMode}
-                  onOnlyMineChange={setOnlyMine}
                   onClearProjectFilter={() => setSelectedProjectFilter(null)}
                   onToggleTask={(task) => void toggleTask(task)}
                   onSelectTask={(taskId) =>
@@ -2440,7 +2852,6 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                   onBatchUpdateTasks={(ids, patch, label) => void batchUpdateTasks(ids, patch, label)}
                   onBatchCompleteTasks={(ids) => void batchCompleteTasks(ids)}
                   onBatchDeleteTasks={(ids) => void batchDeleteTasks(ids)}
-                  onOpenTemplates={() => setTemplatesOpen(true)}
                   onFocusCapture={() => captureInputRef.current?.focus()}
                 />
               ) : null}
@@ -2448,13 +2859,17 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               {view === "board" ? (
                 <KanbanView
                   tasks={tasks}
-                  bills={bills}
                   taskExtras={meta.taskExtras}
                   projects={meta.projects}
                   members={meta.members}
+                  currentMember={currentMember}
                   wipLimits={meta.wipLimits ?? DEFAULT_WIP_LIMITS}
+                  displayMode={kanbanDisplayMode}
+                  memberFilter={kanbanMemberFilter}
                   selectedProjectFilter={selectedProjectFilter}
+                  backlogOpen={kanbanBacklogOpen}
                   selectedTaskId={selection?.type === "task" ? selection.id : null}
+                  onCloseBacklog={() => setKanbanBacklogOpen(false)}
                   onSelectTask={(taskId) =>
                     setSelection((prev) =>
                       prev?.type === "task" && prev.id === taskId ? null : { type: "task", id: taskId },
@@ -2463,29 +2878,12 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                   onMoveTask={(taskId, column, beforeTaskId, patch) =>
                     void moveTask(taskId, column, beforeTaskId, patch)
                   }
+                  onAssignTask={(taskId, assigneeId, moveToWeek) => void assignTask(taskId, assigneeId, moveToWeek)}
+                  onRescheduleTask={(taskId, nextStart, nextDue) => void rescheduleTask(taskId, nextStart, nextDue)}
+                  onQuickComment={(taskId, content) => void quickCommentTask(taskId, content)}
                   onQuickCreateTask={quickCreateColumnTask}
                   onUpdateWipLimit={handleUpdateWipLimit}
-                  onOpenTemplates={() => setTemplatesOpen(true)}
-                />
-              ) : null}
-
-              {view === "schedule" ? (
-                <ScheduleView
-                  tasks={tasks}
-                  taskExtras={meta.taskExtras}
-                  projects={meta.projects}
-                  members={meta.members}
-                  selectedProjectFilter={selectedProjectFilter}
-                  selectedTaskId={selection?.type === "task" ? selection.id : null}
-                  onSelectTask={(taskId) =>
-                    setSelection((prev) =>
-                      prev?.type === "task" && prev.id === taskId ? null : { type: "task", id: taskId },
-                    )
-                  }
-                  onRescheduleTask={(taskId, nextStart, nextDue, patch) =>
-                    void rescheduleTask(taskId, nextStart, nextDue, patch)
-                  }
-                  onOpenTemplates={() => setTemplatesOpen(true)}
+                  onDragHoverMemberChange={setKanbanDragHoverMemberId}
                 />
               ) : null}
 
@@ -2497,26 +2895,23 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                   members={meta.members}
                   currentMember={currentMember}
                   activeRole={activeRole}
-                  isServerRoleLocked={isServerRoleLocked}
                   budgetConfig={activeBudgetConfig}
                   scope={ledgerScope}
                   scopeProjectId={ledgerProjectId}
                   monthKey={ledgerMonth}
                   periodMode={ledgerPeriodMode}
+                  mainTab={ledgerMainTab}
                   typeFilter={ledgerTypeFilter}
                   selectedBillId={selection?.type === "bill" ? selection.id : null}
                   onScopeChange={setLedgerScope}
                   onScopeProjectChange={setLedgerProjectId}
                   onMonthChange={setLedgerMonth}
-                  onPeriodModeChange={setLedgerPeriodMode}
                   onTypeFilterChange={setLedgerTypeFilter}
-                  onRoleChange={handleDemoRoleChange}
                   onSelectBill={(billId) =>
                     setSelection((prev) =>
                       prev?.type === "bill" && prev.id === billId ? null : { type: "bill", id: billId },
                     )
                   }
-                  onOpenQuickBill={() => setQuickBillOpen(true)}
                   onExportCsv={handleExportCsv}
                   onAdvanceReimbursement={(billId, nextStatus, note) =>
                     void advanceReimbursement(billId, nextStatus, note)
@@ -2536,6 +2931,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                   notes={notes}
                   tasks={tasks}
                   bills={bills}
+                  filterTab={noteFilterTab}
                   selectedNoteId={selection?.type === "note" ? selection.id : null}
                   onSelectNote={(noteId) =>
                     setSelection((prev) =>
@@ -2600,8 +2996,6 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               </button>
             </div>
           ) : null}
-
-          <KeycapBar hostMode={hostMode} syncStatus={syncStatus} />
         </main>
       </div>
 
