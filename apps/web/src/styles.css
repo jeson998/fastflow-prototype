@@ -6214,14 +6214,27 @@ html[data-window="panel"] #root {
   color: var(--ff-ink-secondary);
 }
 
-/* Shared v0.3.0 Modals (strictly bounded for 940x640 desktop viewport) */
+/* Shared v0.3.0 Modals (strictly bounded & centered for 940x640 desktop viewport) */
+.ff-modal-backdrop:has(.ff-modal) {
+  align-items: center;
+  padding: 20px;
+}
+
+.ff-modal {
+  background-color: var(--ff-bg-surface);
+  border: 1px solid var(--ff-border-strong);
+  border-radius: var(--ff-radius-md);
+  box-shadow: var(--ff-shadow-panel);
+  color: var(--ff-ink-primary);
+}
+
 .ff-orch-modal,
 .ff-decompose-modal,
 .ff-project-profile-modal,
 .ff-agent-roster-modal {
   display: flex;
   flex-direction: column;
-  max-height: min(576px, calc(100vh - 48px));
+  max-height: min(560px, calc(100vh - 40px));
   overflow: hidden;
   padding: 0;
 }

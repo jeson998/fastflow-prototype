@@ -408,3 +408,122 @@ test("syncs task and staged-confirmed reimbursable bill across two browser clien
     await api.close();
   }
 });
+
+test("v0.3.0 Dev Console & Orchestration Studio: edit 6-stage prompts/models, decompose DAG, agent delivery -> reject with rule promotion -> approve unlock, and 0 Unslop violations in 940x640", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(msg.text());
+  });
+  page.on("pageerror", (err) => errors.push(err.message));
+
+  await page.setViewportSize({ width: 940, height: 640 });
+  await page.goto("/");
+
+  // Navigate to Kanban (4 columns: 待领取 | 处理中 | 待复核 | 已完成)
+  await page.locator(".ff-dock").getByRole("button", { name: "看板", exact: true }).click();
+  await expect(page.locator('.ff-board-column[data-column="week"]')).toContainText("待领取");
+  await expect(page.locator('.ff-board-column[data-column="doing"]')).toContainText("处理中");
+  await expect(page.locator('.ff-board-column[data-column="review"]')).toContainText("待复核");
+
+  // 1. Open Orchestration Studio modal in 940x640 -> check zero footer clipping & edit triage_decompose prompt + model
+  await page.getByLabel("打开编排配置").click();
+  const orchDialog = page.getByRole("dialog", { name: "编排配置工作台" });
+  await expect(orchDialog).toBeVisible();
+
+  const orchGeo = await orchDialog.evaluate(() => {
+    const modal = document.querySelector(".ff-orch-modal")?.getBoundingClientRect();
+    const saveBtn = document.querySelector(".ff-orch-modal .ff-modal-foot .ff-btn-primary")?.getBoundingClientRect();
+    return {
+      modalHeight: modal ? Math.round(modal.height) : 0,
+      saveBottom: saveBtn ? Math.round(saveBtn.bottom) : 0,
+      viewportHeight: window.innerHeight,
+    };
+  });
+  expect(orchGeo.modalHeight).toBeLessThanOrEqual(orchGeo.viewportHeight - 20);
+  expect(orchGeo.saveBottom).toBeLessThanOrEqual(orchGeo.viewportHeight);
+
+  // Verify Unslop audit while Orchestration Studio modal is open
+  const modalAudit = await runUnslopAudit(page);
+  expect(modalAudit.violations).toEqual([]);
+  expect(modalAudit.selectCount).toBe(0);
+
+  // Edit triage_decompose model & system prompt, verify render preview, and save
+  await orchDialog.getByLabel("环节模型 ID").fill("gpt-5.4");
+  const promptArea = orchDialog.getByLabel("系统提示词模板");
+  await promptArea.fill("【自定义拆单规则】项目={{project_name}} 规范={{project_rules}}");
+  await orchDialog.getByRole("tab", { name: "渲染预览" }).click();
+  await expect(orchDialog.getByLabel("提示词渲染预览结果")).toContainText("【自定义拆单规则】项目=快流核心");
+  await orchDialog.getByRole("button", { name: "保存全部配置" }).click();
+  await expect(orchDialog).toBeHidden();
+
+  // Reopen Orchestration Studio to verify persistence
+  await page.getByLabel("打开编排配置").click();
+  await expect(orchDialog.getByLabel("环节模型 ID")).toHaveValue("gpt-5.4");
+  await orchDialog.getByLabel("关闭编排配置").click();
+
+  // 2. Open Smart Decomposition Preview modal, generate cross-layer DAG subtasks, and dispatch into 待领取
+  await page.getByLabel("打开智能拆单").click();
+  const decDialog = page.getByRole("dialog", { name: "智能拆单预览确认卡" });
+  await expect(decDialog).toBeVisible();
+  await decDialog
+    .getByLabel("待拆解需求描述")
+    .fill("新增审批中心：扩展领域模型与数据库迁移，实现服务端审批 API，开发前端审批抽屉界面");
+  await decDialog.getByRole("button", { name: "生成拆单方案" }).click();
+  expect(await decDialog.locator(".ff-decompose-card").count()).toBeGreaterThanOrEqual(4);
+  await expect(decDialog).toContainText("依赖 #");
+  await decDialog.getByRole("button", { name: /确认排入看板/ }).click();
+  await expect(decDialog).toBeHidden();
+
+  // Verify newly decomposed cards are in 待领取 (week)
+  const firstDecomposedCard = page.locator('.ff-board-column[data-column="week"] .ff-board-card').first();
+  await expect(firstDecomposedCard).toBeVisible();
+  const cardTitle = (await firstDecomposedCard.locator(".ff-board-card-title").textContent())?.trim() ?? "";
+
+  // 3. Move task to 处理中 -> send mid-flight human steer -> submit delivery receipt into 待复核
+  await firstDecomposedCard.click();
+  const inspector = page.getByLabel("任务详情抽屉");
+  await expect(inspector).toBeVisible();
+  await inspector.getByRole("button", { name: "处理中", exact: true }).click();
+  await expect(inspector.getByLabel("执行脉搏与中途叮嘱")).toBeVisible();
+
+  await inspector.getByLabel("发送中途叮嘱").fill("请确保弹窗底部按钮不裁切");
+  await inspector.getByRole("button", { name: "叮嘱", exact: true }).click();
+  await expect(inspector).toContainText("已发中途叮嘱：请确保弹窗底部按钮不裁切");
+
+  await inspector.getByRole("button", { name: /人工提交交付单并送审/ }).click();
+  await inspector.getByLabel("人工交付摘要").fill("已完成首轮实现并通过单测");
+  await inspector.getByLabel("提交 Commit SHA").fill("a1b2c3d");
+  await inspector.getByRole("button", { name: "提交待复核" }).click();
+  await expect(inspector.getByLabel("交付反馈单")).toBeVisible();
+  await expect(inspector).toContainText("门禁 Exit 0");
+
+  // 4. Human rejects with "沉淀为该项目长期规范" checked -> verify rule is injected into rendered prompt preview!
+  await inspector.getByRole("button", { name: "打回修改" }).click();
+  await inspector.getByLabel("打回修改意见").fill("所有弹窗必须适配940x640视口不截断");
+  await inspector.getByRole("button", { name: "确认打回" }).click();
+
+  // Verify promoted rule immediately flows into Orchestration Studio's rendered prompt preview!
+  await inspector.getByLabel("关闭详情").click();
+  await page.getByLabel("打开编排配置").click();
+  await orchDialog.getByRole("tab", { name: "渲染预览" }).click();
+  await expect(orchDialog.getByLabel("提示词渲染预览结果")).toContainText("所有弹窗必须适配940x640视口不截断");
+  await orchDialog.getByLabel("关闭编排配置").click();
+
+  // 5. Re-deliver & human clicks "验收通过" -> moves card to 已完成
+  const rejectedCard = page.locator(".ff-board-card", { hasText: cardTitle }).first();
+  await expect(rejectedCard).toContainText("打回第1轮");
+  await rejectedCard.click();
+  await inspector.getByRole("button", { name: "待复核", exact: true }).click();
+  await inspector.getByRole("button", { name: "验收通过" }).click();
+  await expect(page.locator('.ff-board-column[data-column="done"]', { hasText: cardTitle })).toBeVisible();
+  await inspector.getByLabel("关闭详情").click();
+
+  const finalAudit = await runUnslopAudit(page);
+  expect(finalAudit.violations).toEqual([]);
+  expect(finalAudit.selectCount).toBe(0);
+  expect(finalAudit.dateInputCount).toBe(0);
+  expect(finalAudit.hasSparkle).toBe(false);
+  expect(errors).toEqual([]);
+});
