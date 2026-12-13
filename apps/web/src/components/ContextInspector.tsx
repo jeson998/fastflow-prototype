@@ -5,8 +5,10 @@ import {
   PROGRESS_PULSE_STAGES,
   canApproveReimbursement,
   canEditBill,
+  composeClarificationReply,
   getAvailableReimbursementActions,
   getDependentTasks,
+  getLatestTaskCheckpoint,
   normalizeReimbursementStatus,
   resolveBillDate,
   resolveBillFlowType,
@@ -52,7 +54,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
   REIMBURSEMENT_LABELS,
@@ -83,7 +85,12 @@ interface ContextInspectorProps {
   onUpdateTask: (task: Task, extraPatch?: Partial<TaskExtra>) => void;
   onApproveTaskDelivery?: (task: Task) => void;
   onRejectTaskDelivery?: (task: Task, reason: string, promoteToRule: boolean) => void;
-  onAnswerTaskDecision?: (task: Task, answer: string, action: "resume" | "takeover") => void;
+  onAnswerTaskDecision?: (
+    task: Task,
+    answer: string,
+    action: "resume" | "takeover",
+    meta?: { selectedOption?: string | null; freeText?: string | null },
+  ) => void;
   onSendHumanSteer?: (task: Task, instruction: string) => void;
   onReleaseTaskLease?: (task: Task) => void;
   onSubmitHumanDelivery?: (
@@ -190,10 +197,20 @@ export function ContextInspector({
   const [rejectReason, setRejectReason] = useState("");
   const [promoteRule, setPromoteRule] = useState(true);
   const [decisionReply, setDecisionReply] = useState("");
+  const [selectedDecisionOption, setSelectedDecisionOption] = useState<string | null>(null);
+  const [historyFoldOpen, setHistoryFoldOpen] = useState(false);
   const [steerText, setSteerText] = useState("");
   const [humanDeliverOpen, setHumanDeliverOpen] = useState(false);
   const [humanDeliverSummary, setHumanDeliverSummary] = useState("");
+  const [humanDeliverChanges, setHumanDeliverChanges] = useState("");
   const [humanDeliverCommit, setHumanDeliverCommit] = useState("");
+
+  useEffect(() => {
+    setSelectedDecisionOption(null);
+    setDecisionReply("");
+    setHistoryFoldOpen(false);
+    setHumanDeliverChanges("");
+  }, [selection?.type, selection?.id]);
 
   if (!selection) return null;
 
@@ -219,6 +236,18 @@ export function ContextInspector({
       execState === "needs_decision" || Boolean(task.pendingDecision && !task.pendingDecision.answeredAt);
     const showReviewHero = !showDecisionHero && (task.column === "review" || Boolean(task.deliveryReceipt));
     const showExecutionHero = !showDecisionHero && !showReviewHero && task.column === "doing" && !task.completed;
+    const clarificationThread = task.clarificationThread ?? [];
+    const settledClarifications = clarificationThread.filter((round) => Boolean(round.humanAnswer));
+    const activeClarification = clarificationThread.find((round) => !round.humanAnswer) ?? null;
+    const activeDecisionRound =
+      task.pendingDecision?.round ?? activeClarification?.round ?? clarificationThread.length + 1;
+    const activeDecisionPhase = task.pendingDecision?.phase ?? activeClarification?.phase ?? "preflight";
+    const activeCheckpoint =
+      task.pendingDecision?.checkpoint ?? activeClarification?.checkpoint ?? getLatestTaskCheckpoint(task);
+    const deliveryHistory = task.deliveryHistory ?? [];
+    const currentDeliveryRound = task.deliveryReceipt?.round ?? Math.max(1, deliveryHistory.length);
+    const hasCollapsibleHistory = !showDecisionHero && (settledClarifications.length > 0 || deliveryHistory.length > 1);
+    const historyCount = settledClarifications.length + (deliveryHistory.length > 1 ? deliveryHistory.length : 0);
     const auditForTask = taskEvents
       .filter((ev) => ev.taskId === task.id)
       .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
@@ -337,6 +366,25 @@ export function ContextInspector({
 
           {showDecisionHero && task.pendingDecision ? (
             <section className="ff-hero-card is-warning" aria-label="待您拍板卡">
+              {settledClarifications.length > 0 ? (
+                <div className="ff-clarification-thread" aria-label="前序问答楼层">
+                  {settledClarifications.map((item) => (
+                    <div key={item.id} className="ff-clarification-item">
+                      <div className="ff-clarification-meta">
+                        <span>
+                          第 {item.round} 轮 · {item.phase === "mid_coding" ? "写码中途" : "探路"}
+                        </span>
+                        {item.checkpoint?.workBranch ? (
+                          <span className="ff-mono">{item.checkpoint.workBranch}</span>
+                        ) : null}
+                      </div>
+                      <p className="ff-clarification-q">问：{item.question}</p>
+                      <p className="ff-clarification-a">答：{item.humanAnswer?.combinedReply}</p>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
               <div className="ff-hero-head">
                 <span className="ff-hero-title">
                   {task.pendingDecision.kind === "circuit_breaker" ? (
@@ -345,55 +393,91 @@ export function ContextInspector({
                     <HelpCircle size={15} strokeWidth={1.6} />
                   )}
                   <span>
-                    {task.pendingDecision.kind === "circuit_breaker" ? "3 轮熔断待拍板" : "Agent 探路反问 · 待拍板"}
+                    {task.pendingDecision.kind === "circuit_breaker"
+                      ? "3 轮熔断待拍板"
+                      : `第 ${activeDecisionRound} 轮提问 · ${
+                          activeDecisionPhase === "mid_coding" ? "写码中途挂起" : "探路澄清"
+                        }`}
                   </span>
                 </span>
               </div>
-              <p className="ff-hero-summary">{task.pendingDecision.question}</p>
-              {task.pendingDecision.options.length > 0 ? (
-                <div className="ff-chip-wrap">
-                  {task.pendingDecision.options.map((opt, idx) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      className={`ff-option-chip ${idx === task.pendingDecision?.recommendedIndex ? "is-active" : ""}`}
-                      onClick={() => {
-                        onAnswerTaskDecision?.(task, opt, "resume");
-                        setDecisionReply("");
-                      }}
-                    >
-                      {opt}
-                    </button>
-                  ))}
+
+              {activeCheckpoint && (activeCheckpoint.workBranch || activeCheckpoint.completedSummary) ? (
+                <div className="ff-checkpoint-strip" aria-label="已暂存进度检查点">
+                  <span>
+                    已暂存进度检查点：
+                    {activeCheckpoint.workBranch ? (
+                      <span className="ff-mono">{activeCheckpoint.workBranch}</span>
+                    ) : null}
+                    {activeCheckpoint.workBranch && activeCheckpoint.completedSummary ? " · " : ""}
+                    {activeCheckpoint.completedSummary ?? ""}
+                  </span>
                 </div>
               ) : null}
+
+              <p className="ff-hero-summary">{task.pendingDecision.question}</p>
+
+              {task.pendingDecision.options.length > 0 ? (
+                <div className="ff-chip-wrap" role="group" aria-label="快捷拍板选项">
+                  {task.pendingDecision.options.map((opt, idx) => {
+                    const isSelected = selectedDecisionOption === opt;
+                    const isRecommended = idx === task.pendingDecision?.recommendedIndex;
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        aria-pressed={isSelected}
+                        className={`ff-option-chip ${isSelected ? "is-active" : ""}`}
+                        onClick={() => setSelectedDecisionOption((prev) => (prev === opt ? null : opt))}
+                      >
+                        {opt}
+                        {isRecommended && !opt.includes("推荐") ? "（推荐）" : ""}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
               <div className="ff-hero-input-row">
                 <input
                   aria-label="输入拍板答复"
                   className="ff-field-input"
                   value={decisionReply}
                   onChange={(e) => setDecisionReply(e.target.value)}
-                  placeholder="或输入一句话拍板指引…"
+                  placeholder="自由补充或直接打字回复…"
                 />
                 <button
                   type="button"
                   className="ff-btn-primary ff-btn-xs"
                   onClick={() => {
-                    onAnswerTaskDecision?.(
-                      task,
-                      decisionReply.trim() || task.pendingDecision?.options[0] || "已确认，继续执行",
-                      "resume",
-                    );
+                    const fallbackOption =
+                      !selectedDecisionOption && !decisionReply.trim()
+                        ? (task.pendingDecision?.options[task.pendingDecision?.recommendedIndex ?? 0] ??
+                          task.pendingDecision?.options[0] ??
+                          null)
+                        : selectedDecisionOption;
+                    const freeText = decisionReply.trim() || null;
+                    const combined = composeClarificationReply(fallbackOption, freeText, "已确认，继续执行");
+                    onAnswerTaskDecision?.(task, combined, "resume", {
+                      selectedOption: fallbackOption,
+                      freeText,
+                    });
+                    setSelectedDecisionOption(null);
                     setDecisionReply("");
                   }}
                 >
-                  拍板恢复
+                  回复并唤醒续跑
                 </button>
                 <button
                   type="button"
                   className="ff-btn-secondary ff-btn-xs"
                   onClick={() => {
-                    onAnswerTaskDecision?.(task, decisionReply.trim() || "转由真人接手处理", "takeover");
+                    const freeText = decisionReply.trim() || null;
+                    onAnswerTaskDecision?.(task, freeText || "转由真人接手处理", "takeover", {
+                      selectedOption: null,
+                      freeText,
+                    });
+                    setSelectedDecisionOption(null);
                     setDecisionReply("");
                   }}
                 >
@@ -409,7 +493,7 @@ export function ContextInspector({
               <div className="ff-hero-head">
                 <span className="ff-hero-title">
                   <CheckCircle2 size={15} strokeWidth={1.6} />
-                  <span>交付反馈单</span>
+                  <span>交付反馈单（第 {currentDeliveryRound} 版）</span>
                 </span>
                 {task.deliveryReceipt?.verifyExitCode === 0 ? (
                   <span className="ff-tag-pill is-positive ff-mono">门禁 Exit 0</span>
@@ -421,6 +505,11 @@ export function ContextInspector({
 
               {task.deliveryReceipt ? (
                 <>
+                  {task.deliveryReceipt.changesSinceLastReject ? (
+                    <div className="ff-delivery-delta-strip" aria-label="本轮增量修改">
+                      <span>本轮增量修改：{task.deliveryReceipt.changesSinceLastReject}</span>
+                    </div>
+                  ) : null}
                   <p className="ff-hero-summary">{task.deliveryReceipt.summary}</p>
                   <div className="ff-hero-meta ff-mono">
                     <span>
@@ -577,11 +666,13 @@ export function ContextInspector({
                     if (!humanDeliverSummary.trim()) return;
                     onSubmitHumanDelivery?.(task, {
                       summary: humanDeliverSummary.trim(),
+                      changesSinceLastReject: humanDeliverChanges.trim() || null,
                       commitSha: humanDeliverCommit.trim() || null,
                       verifyExitCode: 0,
                       reviewerVerdict: "skipped",
                     });
                     setHumanDeliverSummary("");
+                    setHumanDeliverChanges("");
                     setHumanDeliverCommit("");
                     setHumanDeliverOpen(false);
                   }}
@@ -593,6 +684,15 @@ export function ContextInspector({
                     onChange={(e) => setHumanDeliverSummary(e.target.value)}
                     placeholder="填写本次完成摘要…"
                   />
+                  {task.lastFeedback || deliveryHistory.length > 0 ? (
+                    <input
+                      aria-label="本轮增量修改说明"
+                      className="ff-field-input"
+                      value={humanDeliverChanges}
+                      onChange={(e) => setHumanDeliverChanges(e.target.value)}
+                      placeholder="本轮针对打回批注的增量修改说明（选填）…"
+                    />
+                  ) : null}
                   <div className="ff-hero-input-row">
                     <input
                       aria-label="提交 Commit SHA"
@@ -606,6 +706,64 @@ export function ContextInspector({
                     </button>
                   </div>
                 </form>
+              ) : null}
+            </section>
+          ) : null}
+
+          {hasCollapsibleHistory ? (
+            <section className="ff-history-fold" aria-label="前序问答与历史交付记录">
+              <button
+                type="button"
+                className="ff-history-fold-toggle"
+                aria-expanded={historyFoldOpen}
+                onClick={() => setHistoryFoldOpen((prev) => !prev)}
+              >
+                {historyFoldOpen ? (
+                  <ChevronDown size={14} strokeWidth={1.5} />
+                ) : (
+                  <ChevronRight size={14} strokeWidth={1.5} />
+                )}
+                <span>查看前序问答与历史交付记录（{historyCount} 轮）</span>
+              </button>
+              {historyFoldOpen ? (
+                <div className="ff-history-fold-body">
+                  {settledClarifications.length > 0 ? (
+                    <div className="ff-clarification-thread">
+                      {settledClarifications.map((item) => (
+                        <div key={item.id} className="ff-clarification-item">
+                          <div className="ff-clarification-meta">
+                            <span>
+                              第 {item.round} 轮问答 · {item.phase === "mid_coding" ? "写码中途" : "探路"}
+                            </span>
+                            {item.checkpoint?.workBranch ? (
+                              <span className="ff-mono">{item.checkpoint.workBranch}</span>
+                            ) : null}
+                          </div>
+                          <p className="ff-clarification-q">问：{item.question}</p>
+                          <p className="ff-clarification-a">答：{item.humanAnswer?.combinedReply}</p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {deliveryHistory.length > 1 ? (
+                    <div className="ff-clarification-thread">
+                      {deliveryHistory.map((rcpt, idx) => (
+                        <div key={rcpt.id ?? `rcpt-${idx}`} className="ff-clarification-item">
+                          <div className="ff-clarification-meta">
+                            <span>
+                              第 {rcpt.round ?? idx + 1} 版交付 · {rcpt.actorName}
+                            </span>
+                            {rcpt.commitSha ? <span className="ff-mono">{rcpt.commitSha.slice(0, 7)}</span> : null}
+                          </div>
+                          <p className="ff-clarification-q">{rcpt.summary}</p>
+                          {rcpt.changesSinceLastReject ? (
+                            <p className="ff-clarification-a">增量修改：{rcpt.changesSinceLastReject}</p>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
               ) : null}
             </section>
           ) : null}

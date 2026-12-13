@@ -108,6 +108,9 @@ export function OrchestrationConfigModal({
       project_rules: rules || "（暂无历史项目规范）",
       project_prompt_addendum: project?.promptAddendum ?? "",
       available_agents: agents || "全栈Agent(core_build), 前端Agent(ui_craft)",
+      clarification_history:
+        "[第1轮 · 探路阶段] 全栈Agent提问: 是否保留旧库兼容? -> 人类拍板回复(林致远): 保留平滑升级\n[最新挂起检查点] 分支=feat/v031-thread | 阶段=2(编码实现)",
+      rejection_history: "[第1版交付] 完成初版实现 -> 人类打回(林致远): 补齐 940x640 视口 E2E 断言",
       git_diff: "4 files changed, +240 -12",
     };
 

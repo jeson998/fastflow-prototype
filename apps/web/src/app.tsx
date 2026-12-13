@@ -2811,6 +2811,15 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       }));
     }
 
+    const feedback = {
+      round: retryCount,
+      reason,
+      reviewerId: currentMember.id,
+      reviewerName: currentMember.name,
+      promotedRuleId: promotedRule?.id ?? null,
+      createdAt: nowIso,
+    };
+
     const updated: Task = {
       ...task,
       column: "week",
@@ -2818,14 +2827,8 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       executionState: circuitBroken ? "needs_decision" : "queued",
       retryCount,
       claimLease: null,
-      lastFeedback: {
-        round: retryCount,
-        reason,
-        reviewerId: currentMember.id,
-        reviewerName: currentMember.name,
-        promotedRuleId: promotedRule?.id ?? null,
-        createdAt: nowIso,
-      },
+      lastFeedback: feedback,
+      reviewFeedbackHistory: [...(task.reviewFeedbackHistory ?? []), feedback].slice(-20),
       pendingDecision: circuitBroken
         ? {
             id: createId(),
@@ -2835,7 +2838,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
             recommendedIndex: 0,
             createdAt: nowIso,
           }
-        : (task.pendingDecision ?? null),
+        : null,
       version: task.version + 1,
       updatedAt: nowIso,
     };
@@ -2860,9 +2863,64 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     );
   }
 
-  async function handleAnswerTaskDecision(task: Task, answer: string, action: "resume" | "takeover") {
+  async function handleAnswerTaskDecision(
+    task: Task,
+    answer: string,
+    action: "resume" | "takeover",
+    replyMeta?: { selectedOption?: string | null; freeText?: string | null },
+  ) {
     const nowIso = new Date().toISOString();
     const wasBreaker = task.pendingDecision?.kind === "circuit_breaker";
+    const existingThread = task.clarificationThread ?? [];
+    let nextThread = existingThread;
+    let answeredRoundNum: number | null = null;
+
+    if (!wasBreaker && task.pendingDecision) {
+      const unansweredIdx = existingThread.findIndex((item) => !item.humanAnswer);
+      if (unansweredIdx >= 0) {
+        answeredRoundNum = existingThread[unansweredIdx]?.round ?? unansweredIdx + 1;
+        nextThread = existingThread.map((item, idx) =>
+          idx === unansweredIdx
+            ? {
+                ...item,
+                humanAnswer: {
+                  selectedOption: replyMeta?.selectedOption ?? null,
+                  freeText: replyMeta?.freeText ?? null,
+                  combinedReply: answer,
+                  answeredBy: currentMember.name,
+                  answeredAt: nowIso,
+                },
+              }
+            : item,
+        );
+      } else {
+        answeredRoundNum = existingThread.length + 1;
+        nextThread = [
+          ...existingThread,
+          {
+            id: task.pendingDecision.id ?? createId(),
+            round: answeredRoundNum,
+            phase: task.pendingDecision.phase ?? "preflight",
+            actorId: task.assigneeId,
+            actorName: meta.members.find((m) => m.id === task.assigneeId)?.name ?? "Agent",
+            question: task.pendingDecision.question,
+            options: task.pendingDecision.options,
+            recommendedIndex: task.pendingDecision.recommendedIndex,
+            context: task.pendingDecision.context ?? null,
+            checkpoint: task.pendingDecision.checkpoint ?? null,
+            askedAt: task.pendingDecision.createdAt,
+            humanAnswer: {
+              selectedOption: replyMeta?.selectedOption ?? null,
+              freeText: replyMeta?.freeText ?? null,
+              combinedReply: answer,
+              answeredBy: currentMember.name,
+              answeredAt: nowIso,
+            },
+          },
+        ];
+      }
+    }
+
     const updated: Task = {
       ...task,
       column: action === "takeover" ? "doing" : "week",
@@ -2870,14 +2928,8 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       targetActorType: action === "takeover" ? "human" : task.targetActorType,
       executionState: action === "takeover" ? "coding" : "queued",
       retryCount: wasBreaker ? 0 : (task.retryCount ?? 0),
-      pendingDecision: task.pendingDecision
-        ? {
-            ...task.pendingDecision,
-            answer,
-            answeredBy: currentMember.name,
-            answeredAt: nowIso,
-          }
-        : null,
+      clarificationThread: nextThread,
+      pendingDecision: null,
       version: task.version + 1,
       updatedAt: nowIso,
     };
@@ -2894,9 +2946,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       summary:
         action === "takeover"
           ? `${currentMember.name} 拍板并转为真人接手：${answer}`
-          : `${currentMember.name} 完成拍板并恢复派单：${answer}`,
+          : `${currentMember.name} 回复${answeredRoundNum ? `第 ${answeredRoundNum} 轮提问` : "拍板"}并唤醒续跑：${answer}`,
     });
-    showToast(action === "takeover" ? "已转为真人接手执行" : "已拍板并恢复派单队列");
+    showToast(action === "takeover" ? "已转为真人接手执行" : "已回复并唤醒续跑");
   }
 
   async function handleSendHumanSteer(task: Task, instruction: string) {
@@ -2962,6 +3014,8 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       ...partial,
       id: createId(),
       round: (task.deliveryHistory?.length ?? 0) + 1,
+      changesSinceLastReject: partial.changesSinceLastReject ?? null,
+      previousRejectReason: task.lastFeedback?.reason ?? null,
       actorId: currentMember.id,
       actorName: currentMember.name,
       actorType: "human",
@@ -2972,7 +3026,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       column: "review",
       executionState: "awaiting_human_review",
       deliveryReceipt: receipt,
-      deliveryHistory: [...(task.deliveryHistory ?? []), receipt].slice(-5),
+      deliveryHistory: [...(task.deliveryHistory ?? []), receipt].slice(-20),
       progressPulse: { stage: 5, label: "待复核", detail: receipt.summary, updatedAt: nowIso },
       version: task.version + 1,
       updatedAt: nowIso,
@@ -3870,7 +3924,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                 onUpdateTask={(task, patch) => void updateTask(task, patch)}
                 onApproveTaskDelivery={(task) => void handleApproveTaskDelivery(task)}
                 onRejectTaskDelivery={(task, reason, promote) => void handleRejectTaskDelivery(task, reason, promote)}
-                onAnswerTaskDecision={(task, answer, action) => void handleAnswerTaskDecision(task, answer, action)}
+                onAnswerTaskDecision={(task, answer, action, replyMeta) =>
+                  void handleAnswerTaskDecision(task, answer, action, replyMeta)
+                }
                 onSendHumanSteer={(task, instruction) => void handleSendHumanSteer(task, instruction)}
                 onReleaseTaskLease={(task) => void handleReleaseTaskLease(task)}
                 onSubmitHumanDelivery={(task, receipt) => void handleSubmitHumanDelivery(task, receipt)}
@@ -4045,6 +4101,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         agentTokens={meta.agentTokens ?? []}
         loopbackInfo={loopbackInfo}
         apiUrl={apiUrl}
+        defaultRepoPath={kanbanSelectedProject?.repoPath ?? meta.projects[0]?.repoPath ?? null}
         onClose={() => setAgentRosterOpen(false)}
         onAddAgent={handleAddAgent}
         onToggleAgentActive={handleToggleAgentActive}

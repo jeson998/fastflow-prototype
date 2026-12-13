@@ -10,6 +10,7 @@ interface AgentRosterModalProps {
   agentTokens: AgentTokenMetadata[];
   loopbackInfo: AgentServerInfo | null;
   apiUrl: string;
+  defaultRepoPath?: string | null;
   onClose: () => void;
   onAddAgent: (agent: TeamMember) => void;
   onToggleAgentActive: (memberId: string) => void;
@@ -30,6 +31,7 @@ export function AgentRosterModal({
   agentTokens,
   loopbackInfo,
   apiUrl,
+  defaultRepoPath,
   onClose,
   onAddAgent,
   onToggleAgentActive,
@@ -41,6 +43,7 @@ export function AgentRosterModal({
   const [slot, setSlot] = useState<OrchestrationStageKey>("core_build");
   const [revealedToken, setRevealedToken] = useState<{ agentName: string; token: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [connectTab, setConnectTab] = useState<"mcp" | "cli">("mcp");
 
   if (!open) return null;
 
@@ -84,7 +87,26 @@ export function AgentRosterModal({
     }
   }
 
-  const cliSnippet = `node scripts/fastflow-agent.mjs poll --url ${endpoint} --token ${revealedToken?.token ?? "ff_ag_<YOUR_TOKEN>"}`;
+  const tokenPlaceholder = revealedToken?.token ?? "ff_ag_<YOUR_TOKEN>";
+  const normalizedRepo = (defaultRepoPath?.trim() || "D:/code/todo-kanban").replace(/\\/g, "/").replace(/\/+$/, "");
+  const mcpScriptPath = `${normalizedRepo}/scripts/fastflow-mcp.mjs`;
+  const cliSnippet = `node scripts/fastflow-agent.mjs poll --url ${endpoint} --token ${tokenPlaceholder}`;
+  const mcpConfigJson = JSON.stringify(
+    {
+      mcpServers: {
+        fastflow: {
+          command: "node",
+          args: [mcpScriptPath],
+          env: {
+            FASTFLOW_API_URL: endpoint,
+            FASTFLOW_AGENT_TOKEN: tokenPlaceholder,
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
 
   return (
     <div className="ff-modal-backdrop" role="presentation" onClick={onClose}>
@@ -220,13 +242,51 @@ export function AgentRosterModal({
 
           <section className="ff-orch-section">
             <div className="ff-orch-section-head">
-              <span className="ff-field-label">一键巡检接入命令（Orca / Claude Code / Codex 通用）</span>
-              <button type="button" className="ff-btn-secondary ff-btn-xs" onClick={() => copyText("cli", cliSnippet)}>
-                {copiedId === "cli" ? <Check size={12} strokeWidth={1.6} /> : <Copy size={12} strokeWidth={1.5} />}
-                <span>{copiedId === "cli" ? "已复制命令" : "复制接入命令"}</span>
-              </button>
+              <div className="ff-segmented" role="tablist" aria-label="Agent 接入方式切换">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={connectTab === "mcp"}
+                  className={`ff-seg-btn ${connectTab === "mcp" ? "is-active" : ""}`}
+                  onClick={() => setConnectTab("mcp")}
+                >
+                  MCP 直连配置
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={connectTab === "cli"}
+                  className={`ff-seg-btn ${connectTab === "cli" ? "is-active" : ""}`}
+                  onClick={() => setConnectTab("cli")}
+                >
+                  CLI 巡检命令
+                </button>
+              </div>
+              <div className="ff-connect-actions">
+                <button
+                  type="button"
+                  className="ff-btn-secondary ff-btn-xs"
+                  onClick={() => copyText("cli", cliSnippet)}
+                >
+                  {copiedId === "cli" ? <Check size={12} strokeWidth={1.6} /> : <Copy size={12} strokeWidth={1.5} />}
+                  <span>{copiedId === "cli" ? "已复制 CLI" : "复制 CLI 命令"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ff-btn-primary ff-btn-xs"
+                  onClick={() => copyText("mcp", mcpConfigJson)}
+                >
+                  {copiedId === "mcp" ? <Check size={12} strokeWidth={1.6} /> : <Copy size={12} strokeWidth={1.5} />}
+                  <span>{copiedId === "mcp" ? "已复制 MCP 配置" : "复制 MCP 配置 JSON"}</span>
+                </button>
+              </div>
             </div>
-            <pre className="ff-cli-snippet ff-mono">{cliSnippet}</pre>
+            <pre
+              className="ff-cli-snippet ff-mono"
+              aria-label={connectTab === "mcp" ? "MCP 配置 JSON" : "CLI 接入命令"}
+            >
+              {connectTab === "mcp" ? mcpConfigJson : cliSnippet}
+            </pre>
           </section>
 
           {agentTokens.length > 0 ? (
