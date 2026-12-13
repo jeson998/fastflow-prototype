@@ -1,4 +1,10 @@
-import { DEFAULT_FINANCE_BUDGETS, type Bill, type Note, type Task } from "@fastflow/domain";
+import {
+  DEFAULT_FINANCE_BUDGETS,
+  createDefaultOrchestrationConfigSet,
+  type Bill,
+  type Note,
+  type Task,
+} from "@fastflow/domain";
 import {
   DEFAULT_WIP_LIMITS,
   type TeamMember,
@@ -7,16 +13,80 @@ import {
 } from "../types/workspace";
 
 export const DEFAULT_MEMBERS: TeamMember[] = [
-  { id: "me", name: "林致远", short: "林", role: "产品负责人", dotColor: "#B8472E" },
-  { id: "m-chen", name: "陈明", short: "陈", role: "全栈开发", dotColor: "#4F5049" },
-  { id: "m-su", name: "苏禾", short: "苏", role: "视觉设计", dotColor: "#16794B" },
-  { id: "m-zhou", name: "周予安", short: "周", role: "运营与财务", dotColor: "#9A6112" },
+  { id: "me", name: "林致远", short: "林", role: "产品负责人", dotColor: "#B8472E", actorType: "human" },
+  { id: "m-chen", name: "陈明", short: "陈", role: "全栈开发", dotColor: "#4F5049", actorType: "human" },
+  { id: "m-su", name: "苏禾", short: "苏", role: "视觉设计", dotColor: "#16794B", actorType: "human" },
+  { id: "m-zhou", name: "周予安", short: "周", role: "运营与财务", dotColor: "#9A6112", actorType: "human" },
+  {
+    id: "ag-core",
+    name: "全栈Agent",
+    short: "全",
+    role: "主力工程 Agent",
+    dotColor: "#3D5A80",
+    actorType: "agent",
+    agent: {
+      capabilities: ["typescript", "rust", "sqlite", "api"],
+      defaultStageSlot: "core_build",
+      isActive: true,
+      runtimeHint: "orca",
+    },
+  },
+  {
+    id: "ag-ui",
+    name: "前端Agent",
+    short: "前",
+    role: "审美精修 Agent",
+    dotColor: "#6B5B95",
+    actorType: "agent",
+    agent: {
+      capabilities: ["react", "css", "a11y", "e2e"],
+      defaultStageSlot: "ui_craft",
+      isActive: true,
+      runtimeHint: "claude-code",
+    },
+  },
 ];
 
 export const DEFAULT_PROJECTS: WorkspaceProject[] = [
-  { id: "p-core", name: "快流核心", dotColor: "#B8472E", monthlyBudget: 12000, isTeam: true },
-  { id: "p-brand", name: "品牌官网", dotColor: "#16794B", monthlyBudget: 6500, isTeam: true },
-  { id: "p-client", name: "客户交付", dotColor: "#9A6112", monthlyBudget: 8000, isTeam: true },
+  {
+    id: "p-core",
+    name: "快流核心",
+    dotColor: "#B8472E",
+    monthlyBudget: 12000,
+    isTeam: true,
+    repoPath: "D:/code/todo-kanban",
+    defaultBranch: "main",
+    verifyCommand: "npm run typecheck && npm run test",
+    dispatchPolicy: "any",
+    maxConcurrency: 1,
+    autoApproveLowRisk: false,
+    promptAddendum: "严守 Warm Paper / Warm Graphite 设计规范与 48px 单行页头，禁止原生 select。",
+  },
+  {
+    id: "p-brand",
+    name: "品牌官网",
+    dotColor: "#16794B",
+    monthlyBudget: 6500,
+    isTeam: true,
+    repoPath: "D:/code/fastflow-site",
+    defaultBranch: "main",
+    verifyCommand: "npm run build",
+    dispatchPolicy: "agent_preferred",
+    preferredAgentId: "ag-ui",
+    maxConcurrency: 2,
+    autoApproveLowRisk: false,
+  },
+  {
+    id: "p-client",
+    name: "客户交付",
+    dotColor: "#9A6112",
+    monthlyBudget: 8000,
+    isTeam: true,
+    defaultBranch: "main",
+    dispatchPolicy: "human_only",
+    maxConcurrency: 1,
+    autoApproveLowRisk: false,
+  },
 ];
 
 export interface DemoWorkspaceSeed {
@@ -548,6 +618,34 @@ export function createDemoWorkspaceSeed(): DemoWorkspaceSeed {
       projectBudgets: { ...DEFAULT_FINANCE_BUDGETS.projectBudgets },
     },
     demoRole: "owner",
+    orchestrationConfig: createDefaultOrchestrationConfigSet(now),
+    projectRules: [
+      {
+        id: "rule-seed-1",
+        projectId: "p-core",
+        content: "所有表单选择器必须使用主题芯片或弹层组件，严禁使用原生 <select> 或 <input type=date>。",
+        sourceTaskId: "task-2",
+        createdBy: "林致远",
+        status: "active",
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    taskEvents: [
+      {
+        id: "evt-seed-1",
+        taskId: "task-3",
+        projectId: "p-client",
+        eventType: "delivered",
+        actorId: "m-zhou",
+        actorName: "周予安",
+        actorType: "human",
+        summary: "已核对 11 月高铁与云资源电子票据，等待负责人复核确认",
+        occurredAt: now,
+      },
+    ],
+    agentTokens: [],
     taskExtras: {
       "task-1": {
         subtasks: [

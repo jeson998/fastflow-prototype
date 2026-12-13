@@ -17,6 +17,41 @@ export interface NativePanelState {
   syncConnected: boolean;
   syncState?: SyncIndicatorState;
   pendingLedgerCount?: number;
+  pendingBoardCount?: number;
+}
+
+export interface AgentServerInfo {
+  port: number;
+  bindAddr: string;
+  baseUrl: string;
+  running: boolean;
+}
+
+export interface NativeAgentTokenInfo {
+  id: string;
+  agentId: string;
+  label: string;
+  tokenPrefix: string;
+  scopes: string[];
+  allowedProjectIds: string[] | null;
+  revokedAt: string | null;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
+
+export interface NativeCreatedAgentToken {
+  id: string;
+  agentId: string;
+  label: string;
+  tokenPrefix: string;
+  token: string;
+  createdAt: string;
+}
+
+export interface AgentMutatedEvent {
+  taskId: string;
+  eventType: string;
+  occurredAt: string;
 }
 
 export interface DroppedImagePayload {
@@ -201,6 +236,7 @@ export function panelSyncState(state: {
   syncConnected: boolean;
   syncState: SyncIndicatorState;
   pendingLedgerCount?: number;
+  pendingBoardCount?: number;
 }): Promise<unknown> {
   return invokeTauri("panel_sync_state", {
     view: state.view,
@@ -209,6 +245,39 @@ export function panelSyncState(state: {
     syncConnected: state.syncConnected,
     syncState: state.syncState,
     pendingLedgerCount: state.pendingLedgerCount ?? 0,
+    pendingBoardCount: state.pendingBoardCount ?? 0,
+  });
+}
+
+export function getAgentServerInfo(): Promise<AgentServerInfo | null> {
+  return invokeTauri<AgentServerInfo>("agent_server_info");
+}
+
+export function createNativeAgentToken(args: {
+  agentId: string;
+  label: string;
+  allowedProjectIds?: string[] | null;
+}): Promise<NativeCreatedAgentToken | null> {
+  return invokeTauri<NativeCreatedAgentToken>("agent_token_create", {
+    agentId: args.agentId,
+    label: args.label,
+    allowedProjectIds: args.allowedProjectIds ?? null,
+  });
+}
+
+export function listNativeAgentTokens(): Promise<NativeAgentTokenInfo[] | null> {
+  return invokeTauri<NativeAgentTokenInfo[]>("agent_token_list");
+}
+
+export function revokeNativeAgentToken(tokenId: string): Promise<boolean | null> {
+  return invokeTauri<boolean>("agent_token_revoke", { tokenId });
+}
+
+export async function listenAgentMutated(handler: (event: AgentMutatedEvent) => void): Promise<() => void> {
+  const listen = typeof window !== "undefined" ? window.__TAURI__?.event?.listen : undefined;
+  if (!listen) return () => {};
+  return listen<AgentMutatedEvent>("fastflow://agent-mutated", (event) => {
+    if (event.payload) handler(event.payload);
   });
 }
 

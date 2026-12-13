@@ -1,9 +1,20 @@
-import { shiftDateByDays, type Task, type TaskColumn, type TaskPriority } from "@fastflow/domain";
 import {
+  resolveTaskExecutionState,
+  shiftDateByDays,
+  type Task,
+  type TaskColumn,
+  type TaskPriority,
+} from "@fastflow/domain";
+import {
+  AlertTriangle,
   ArrowRight,
+  Bot,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CornerUpLeft,
+  HelpCircle,
   Link2,
   ListChecks,
   MessageSquare,
@@ -37,8 +48,10 @@ interface KanbanViewProps {
   memberFilter: string;
   selectedProjectFilter: string | null;
   backlogOpen: boolean;
+  decisionTrayOpen?: boolean;
   selectedTaskId: string | null;
   onCloseBacklog: () => void;
+  onCloseDecisionTray?: () => void;
   onSelectTask: (taskId: string) => void;
   onMoveTask: (
     taskId: string,
@@ -121,8 +134,10 @@ export function KanbanView({
   memberFilter,
   selectedProjectFilter,
   backlogOpen,
+  decisionTrayOpen = false,
   selectedTaskId,
   onCloseBacklog,
+  onCloseDecisionTray,
   onSelectTask,
   onMoveTask,
   onAssignTask,
@@ -471,6 +486,13 @@ export function KanbanView({
       dropHover.beforeTaskId === task.id;
     const nextCol = NEXT_COLUMN[column];
     const hideProjectBadge = Boolean(selectedProjectFilter && task.projectId === selectedProjectFilter);
+    const execState = resolveTaskExecutionState(task);
+    const isAgentAssignee = member?.actorType === "agent";
+    const isNeedsDecision =
+      execState === "needs_decision" || Boolean(task.pendingDecision && !task.pendingDecision.answeredAt);
+    const isCircuitBreaker = task.pendingDecision?.kind === "circuit_breaker";
+    const isGateGreen = column === "review" && task.deliveryReceipt?.verifyExitCode === 0;
+    const retryRound = task.retryCount ?? 0;
 
     return (
       <div key={task.id} className="ff-board-card-slot">
@@ -497,7 +519,38 @@ export function KanbanView({
                 </span>
               ) : null}
 
-              {due && !task.completed && (due.overdue || due.text === "今天" || due.text === "明天") ? (
+              {isNeedsDecision ? (
+                <span className={`ff-board-meta-item ${isCircuitBreaker ? "is-overdue" : "is-warning"}`}>
+                  {isCircuitBreaker ? (
+                    <AlertTriangle size={12} strokeWidth={1.6} />
+                  ) : (
+                    <HelpCircle size={12} strokeWidth={1.6} />
+                  )}
+                  <span>{isCircuitBreaker ? "3轮熔断" : "待拍板"}</span>
+                </span>
+              ) : isGateGreen ? (
+                <span className="ff-board-meta-item is-positive">
+                  <CheckCircle2 size={12} strokeWidth={1.6} />
+                  <span>门禁全绿</span>
+                </span>
+              ) : column === "doing" && task.progressPulse ? (
+                <span className="ff-board-pulse-chip" title={task.progressPulse.detail ?? task.progressPulse.label}>
+                  <span className="ff-pulse-dots" aria-hidden="true">
+                    {[1, 2, 3, 4, 5].map((step) => (
+                      <span
+                        key={step}
+                        className={`ff-pulse-dot ${step <= (task.progressPulse?.stage ?? 1) ? "is-filled" : ""}`}
+                      />
+                    ))}
+                  </span>
+                  <span>{task.progressPulse.label}</span>
+                </span>
+              ) : column === "week" && retryRound > 0 ? (
+                <span className="ff-board-meta-item is-warning">
+                  <CornerUpLeft size={12} strokeWidth={1.6} />
+                  <span>打回第{retryRound}轮 · 已升档</span>
+                </span>
+              ) : due && !task.completed && (due.overdue || due.text === "今天" || due.text === "明天") ? (
                 <span className={`ff-board-meta-item ff-mono ${due.overdue ? "is-overdue" : ""}`}>{due.text}</span>
               ) : null}
 
@@ -508,7 +561,7 @@ export function KanbanView({
                 </span>
               ) : null}
 
-              {subtasks.length > 0 ? (
+              {subtasks.length > 0 && !isNeedsDecision && !(column === "doing" && task.progressPulse) ? (
                 <span className="ff-board-meta-item ff-mono" title={`子任务 ${doneCount}/${subtasks.length}`}>
                   <ListChecks size={12} strokeWidth={1.5} />
                   <span>
@@ -566,7 +619,7 @@ export function KanbanView({
               <div className="ff-card-avatar-anchor">
                 <button
                   type="button"
-                  className="ff-card-avatar-btn"
+                  className={`ff-card-avatar-btn ${isAgentAssignee ? "is-agent" : ""}`}
                   aria-label={`改派 ${task.title} 负责人`}
                   title={`负责人：${member?.name ?? "未指派"}（点击快速换人）`}
                   onClick={(event) => {
@@ -574,7 +627,7 @@ export function KanbanView({
                     setAvatarMenuTaskId((prev) => (prev === task.id ? null : task.id));
                   }}
                 >
-                  {member?.short ?? "我"}
+                  {isAgentAssignee ? <Bot size={12} strokeWidth={1.6} /> : (member?.short ?? "我")}
                 </button>
 
                 {avatarMenuTaskId === task.id ? (
@@ -1004,6 +1057,53 @@ export function KanbanView({
           </div>
         ) : null}
       </div>
+
+      {decisionTrayOpen ? (
+        <aside className="ff-backlog-floating-tray ff-decision-tray" role="dialog" aria-label="待拍板决策队列">
+          <div className="ff-backlog-tray-head">
+            <div className="ff-backlog-tray-title">
+              <HelpCircle size={14} strokeWidth={1.6} />
+              <span>待拍板任务</span>
+            </div>
+            <button
+              type="button"
+              className="ff-icon-btn-xs"
+              aria-label="关闭待拍板托盘"
+              onClick={() => onCloseDecisionTray?.()}
+            >
+              <X size={14} strokeWidth={1.5} />
+            </button>
+          </div>
+          <div className="ff-backlog-tray-list">
+            {tasks
+              .filter(
+                (t) =>
+                  !t.completed &&
+                  (t.executionState === "needs_decision" ||
+                    Boolean(t.pendingDecision && !t.pendingDecision.answeredAt)),
+              )
+              .map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className="ff-decision-tray-item"
+                  onClick={() => {
+                    onSelectTask(t.id);
+                    onCloseDecisionTray?.();
+                  }}
+                >
+                  <div className="ff-decision-tray-top">
+                    <span className="ff-tag-pill is-warning">
+                      {t.pendingDecision?.kind === "circuit_breaker" ? "3轮熔断" : "探路反问"}
+                    </span>
+                    <span className="ff-decision-tray-title">{t.title}</span>
+                  </div>
+                  {t.pendingDecision?.question ? <p className="ff-muted-text">{t.pendingDecision.question}</p> : null}
+                </button>
+              ))}
+          </div>
+        </aside>
+      ) : null}
 
       {dragState?.active ? (
         <div

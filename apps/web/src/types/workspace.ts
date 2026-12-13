@@ -1,11 +1,20 @@
 import type { AiEnhancementConfig, StagingBillDraft } from "@fastflow/ai";
 import {
   CANONICAL_REIMBURSEMENT_LABELS,
+  type ActorType,
+  type AgentProfile,
+  type AgentTokenMetadata,
   type BillFlowType,
   type BillId,
   type CanonicalReimbursementStatus,
   type FinanceBudgetConfig,
   type NoteId,
+  type OrchestrationConfigSet,
+  type OrchestrationStageKey,
+  type ProjectDevRule,
+  type ProjectDispatchPolicy,
+  type ProjectStageModelOverride,
+  type TaskAuditEvent,
   type TaskColumn,
   type TaskComment,
   type TaskId,
@@ -33,6 +42,8 @@ export interface TeamMember {
   short: string;
   role: string;
   dotColor: string;
+  actorType?: ActorType;
+  agent?: AgentProfile | null;
 }
 
 export interface WorkspaceProject {
@@ -41,6 +52,16 @@ export interface WorkspaceProject {
   dotColor: string;
   monthlyBudget: number;
   isTeam: boolean;
+  repoPath?: string | null;
+  repoUrl?: string | null;
+  defaultBranch?: string | null;
+  verifyCommand?: string | null;
+  dispatchPolicy?: ProjectDispatchPolicy;
+  preferredAgentId?: string | null;
+  maxConcurrency?: number;
+  autoApproveLowRisk?: boolean;
+  promptAddendum?: string | null;
+  stageModelOverrides?: Partial<Record<OrchestrationStageKey, ProjectStageModelOverride>> | null;
 }
 
 export interface TaskSubtask {
@@ -121,15 +142,19 @@ export interface WorkspaceMetaStore {
   demoRole?: WorkspaceFinanceRole;
   aiConfig?: AiEnhancementConfig;
   stagingBills?: StagingBillDraft[];
+  orchestrationConfig?: OrchestrationConfigSet;
+  projectRules?: ProjectDevRule[];
+  taskEvents?: TaskAuditEvent[];
+  agentTokens?: AgentTokenMetadata[];
 }
 
 export type InspectorSelection =
   { type: "task"; id: TaskId } | { type: "bill"; id: BillId } | { type: "note"; id: NoteId } | null;
 
 export const BOARD_COLUMNS: readonly { id: Exclude<TaskColumn, null>; label: string }[] = [
-  { id: "week", label: "本周待办" },
-  { id: "doing", label: "进行中" },
-  { id: "review", label: "待验收" },
+  { id: "week", label: "待领取" },
+  { id: "doing", label: "处理中" },
+  { id: "review", label: "待复核" },
   { id: "done", label: "已完成" },
 ] as const;
 

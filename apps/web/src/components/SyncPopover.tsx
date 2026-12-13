@@ -3,6 +3,7 @@ import type { WorkspaceFinanceRole } from "@fastflow/domain";
 import type { AuthSession, WorkspaceSummary } from "@fastflow/sync";
 import type { ThemeMode } from "@fastflow/ui";
 import {
+  Bot,
   Cloud,
   Cpu,
   Download,
@@ -15,6 +16,7 @@ import {
   RefreshCw,
   RotateCcw,
   Shield,
+  Sliders,
   Sun,
   Upload,
   UserPlus,
@@ -71,6 +73,9 @@ interface SyncPopoverProps {
   onResetDemo: () => void;
   onBeforeFileDialog?: () => void;
   onAfterFileDialog?: () => void;
+  onOpenOrchestration?: () => void;
+  onOpenAgentRoster?: () => void;
+  loopbackBindAddr?: string;
 }
 
 export function SyncPopover({
@@ -120,6 +125,9 @@ export function SyncPopover({
   onResetDemo,
   onBeforeFileDialog,
   onAfterFileDialog,
+  onOpenOrchestration,
+  onOpenAgentRoster,
+  loopbackBindAddr,
 }: SyncPopoverProps) {
   if (!open) return null;
 
@@ -129,7 +137,7 @@ export function SyncPopover({
         <div className="ff-popover-head">
           <div className="ff-popover-title-row">
             <Cloud size={16} strokeWidth={1.5} />
-            <h2>快流设置 · v0.2.0</h2>
+            <h2>快流设置 · v0.3.0</h2>
           </div>
           <button type="button" className="ff-icon-btn-sm" onClick={onClose} aria-label="关闭同步面板">
             <X size={16} strokeWidth={1.5} />
@@ -210,6 +218,40 @@ export function SyncPopover({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="ff-pref-row">
+            <span className="ff-pref-label">
+              <Sliders size={13} strokeWidth={1.5} />
+              <span>智能编排中台（模型与提示词）</span>
+            </span>
+            <button
+              type="button"
+              className="ff-btn-secondary ff-pref-btn"
+              onClick={() => {
+                onClose();
+                onOpenOrchestration?.();
+              }}
+            >
+              <span>配置</span>
+            </button>
+          </div>
+
+          <div className="ff-pref-row">
+            <span className="ff-pref-label">
+              <Bot size={13} strokeWidth={1.5} />
+              <span>Agent 名册与接入</span>
+            </span>
+            <button
+              type="button"
+              className="ff-btn-secondary ff-pref-btn"
+              onClick={() => {
+                onClose();
+                onOpenAgentRoster?.();
+              }}
+            >
+              <span className="ff-mono">{loopbackBindAddr ? `:${loopbackBindAddr.split(":").pop()}` : "管理"}</span>
+            </button>
           </div>
 
           <div className="ff-ai-pref-box">

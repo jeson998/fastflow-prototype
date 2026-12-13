@@ -4,6 +4,7 @@ import {
   parseLedgerWithHybridEngine,
   type AiEnhancementConfig,
   type CaptureResult,
+  type DecomposeSubtaskDraft,
   type StagingBillDraft,
 } from "@fastflow/ai";
 import { createBill, createNote, createTask } from "@fastflow/application";
@@ -11,20 +12,29 @@ import {
   DEFAULT_FINANCE_BUDGETS,
   canCreateBill,
   canViewTeamFinance,
+  createDefaultOrchestrationConfigSet,
   createNextRecurringTask,
   exportBillsToCsv,
+  getUnblockedDownstreamTasks,
   isReimbursementPending,
+  mergeOrchestrationConfigSet,
   normalizeReimbursementStatus,
   resolveBillFlowType,
   resolveBillScope,
+  resolveTaskExecutionState,
   shiftDateByDays,
   transitionReimbursementBill,
+  type AgentTokenMetadata,
   type Bill,
   type FinanceBudgetConfig,
   type Note,
+  type OrchestrationConfigSet,
+  type ProjectDevRule,
   type Task,
+  type TaskAuditEvent,
   type TaskColumn,
   type TaskComment,
+  type TaskDeliveryReceipt,
   type WorkspaceFinanceRole,
 } from "@fastflow/domain";
 import { exportWorkspace, importWorkspace } from "@fastflow/storage";
@@ -36,14 +46,32 @@ import {
   type WorkspaceSummary,
 } from "@fastflow/sync";
 import type { ThemeMode } from "@fastflow/ui";
-import { ChevronDown, ChevronLeft, ChevronRight, Inbox, Plus, Undo2, User, X } from "lucide-react";
+import {
+  Bot,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  GitBranch,
+  HelpCircle,
+  Inbox,
+  Plus,
+  Settings2,
+  Sliders,
+  Undo2,
+  User,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createWorkspaceStorage, DEFAULT_API_URL, readLocalApiUrl, readLocalMetaStore } from "./bridge/storage";
 import {
+  createNativeAgentToken,
   detectDesktopWindowRole,
+  getAgentServerInfo,
   getPanelState,
   getSystemTheme,
+  listNativeAgentTokens,
+  listenAgentMutated,
   listenCaptureDispatch,
   listenPanelCommand,
   listenPanelStateChanged,
@@ -55,17 +83,23 @@ import {
   panelSyncState,
   panelTogglePin,
   readDroppedImageFile,
+  revokeNativeAgentToken,
+  type AgentServerInfo,
   type SyncIndicatorState,
   type ThemePreference,
 } from "./bridge/tauri";
+import { AgentRosterModal } from "./components/AgentRosterModal";
 import { BillStagingModal } from "./components/BillStagingModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { ContextInspector } from "./components/ContextInspector";
+import { DecompositionPreviewModal } from "./components/DecompositionPreviewModal";
 import { Dock } from "./components/Dock";
 import { DockWindow } from "./components/DockWindow";
 import { KanbanView, type KanbanTaskPatch } from "./components/KanbanView";
 import { LedgerView } from "./components/LedgerView";
 import { NotesView } from "./components/NotesView";
+import { OrchestrationConfigModal } from "./components/OrchestrationConfigModal";
+import { ProjectProfileModal } from "./components/ProjectProfileModal";
 import { QuickBillModal, type QuickBillSubmitPayload } from "./components/QuickBillModal";
 import { SpotlightCaptureBar, SpotlightCaptureWindow } from "./components/SpotlightCaptureWindow";
 import { SyncPopover } from "./components/SyncPopover";
@@ -89,7 +123,9 @@ import {
   type TaskExtra,
   type TaskFilterTab,
   type TaskTemplate,
+  type TeamMember,
   type WorkspaceMetaStore,
+  type WorkspaceProject,
   type WorkspaceView,
 } from "./types/workspace";
 import {
@@ -332,8 +368,14 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
   const [kanbanDisplayMode, setKanbanDisplayMode] = useState<KanbanDisplayMode>("flat");
   const [kanbanMemberFilter, setKanbanMemberFilter] = useState<string>("all");
   const [kanbanBacklogOpen, setKanbanBacklogOpen] = useState(false);
+  const [decisionTrayOpen, setDecisionTrayOpen] = useState(false);
   const [kanbanProjectMenuOpen, setKanbanProjectMenuOpen] = useState(false);
   const [kanbanDragHoverMemberId, setKanbanDragHoverMemberId] = useState<string | null>(null);
+  const [orchestrationOpen, setOrchestrationOpen] = useState(false);
+  const [decomposeOpen, setDecomposeOpen] = useState(false);
+  const [projectProfileId, setProjectProfileId] = useState<string | null>(null);
+  const [agentRosterOpen, setAgentRosterOpen] = useState(false);
+  const [loopbackInfo, setLoopbackInfo] = useState<AgentServerInfo | null>(null);
   const [noteFilterTab, setNoteFilterTab] = useState<NoteFilterTab>("all");
 
   const [ledgerScope, setLedgerScope] = useState<LedgerScope>("team");
@@ -2510,6 +2552,49 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
     [bills, meta.billExtras],
   );
   const totalPendingLedgerCount = pendingReimburseCount + savedStagingBills.length;
+  const activeOrchestrationConfig = useMemo(
+    () => mergeOrchestrationConfigSet(meta.orchestrationConfig ?? createDefaultOrchestrationConfigSet()),
+    [meta.orchestrationConfig],
+  );
+  const needsDecisionTasks = useMemo(
+    () =>
+      tasks.filter(
+        (t) =>
+          !t.completed &&
+          (resolveTaskExecutionState(t) === "needs_decision" ||
+            Boolean(t.pendingDecision && !t.pendingDecision.answeredAt)),
+      ),
+    [tasks],
+  );
+  const pendingReviewTasksCount = useMemo(
+    () => tasks.filter((t) => !t.completed && t.column === "review").length,
+    [tasks],
+  );
+  const totalPendingBoardCount = pendingReviewTasksCount + needsDecisionTasks.length;
+
+  useEffect(() => {
+    let active = true;
+    void getAgentServerInfo().then((info) => {
+      if (active && info) setLoopbackInfo(info);
+    });
+    void listNativeAgentTokens().then((nativeTokens) => {
+      if (active && nativeTokens && nativeTokens.length > 0) {
+        updateMeta((prev) => ({ ...prev, agentTokens: nativeTokens }));
+      }
+    });
+    let unlistenAgent: (() => void) | null = null;
+    void listenAgentMutated(() => {
+      if (!active) return;
+      void loadWorkspace({ preserveSyncStatus: true });
+    }).then((dispose) => {
+      if (active) unlistenAgent = dispose;
+      else dispose();
+    });
+    return () => {
+      active = false;
+      if (unlistenAgent) unlistenAgent();
+    };
+  }, []);
 
   useEffect(() => {
     if (!isNativePanel) return;
@@ -2520,8 +2605,487 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
       syncConnected: Boolean(session),
       syncState,
       pendingLedgerCount: totalPendingLedgerCount,
+      pendingBoardCount: totalPendingBoardCount,
     });
-  }, [isNativePanel, view, theme, themePreference, pinned, session, syncState, totalPendingLedgerCount]);
+  }, [
+    isNativePanel,
+    view,
+    theme,
+    themePreference,
+    pinned,
+    session,
+    syncState,
+    totalPendingLedgerCount,
+    totalPendingBoardCount,
+  ]);
+
+  function recordAuditEvent(event: Omit<TaskAuditEvent, "id" | "occurredAt">) {
+    const full: TaskAuditEvent = {
+      ...event,
+      id: createId(),
+      occurredAt: new Date().toISOString(),
+    };
+    void storage.taskEvents.append(full);
+    updateMeta((prev) => ({
+      ...prev,
+      taskEvents: [full, ...(prev.taskEvents ?? [])].slice(0, 300),
+    }));
+  }
+
+  function handleSaveOrchestrationConfig(next: OrchestrationConfigSet) {
+    updateMeta((prev) => ({
+      ...prev,
+      orchestrationConfig: next,
+    }));
+    showToast("编排模型与细节提示词已保存生效");
+  }
+
+  async function handleConfirmDecomposition(payload: {
+    projectId: string | null;
+    requirement: string;
+    subtasks: DecomposeSubtaskDraft[];
+  }) {
+    const tempToRealId = new Map<string, string>();
+    for (const sub of payload.subtasks) {
+      tempToRealId.set(sub.tempId, createId());
+    }
+    const createdTasks: Task[] = [];
+    const newExtras: Record<string, TaskExtra> = {};
+    const nowIso = new Date().toISOString();
+
+    for (const sub of payload.subtasks) {
+      const realId = tempToRealId.get(sub.tempId) ?? createId();
+      const blockedByIds = sub.blockedByTempIds
+        .map((tid) => tempToRealId.get(tid))
+        .filter((id): id is string => Boolean(id));
+      const matchedAgent =
+        sub.targetActorType === "human"
+          ? currentMember.id
+          : (metaRef.current.members.find(
+              (m) =>
+                m.actorType === "agent" && m.agent?.isActive !== false && m.agent?.defaultStageSlot === sub.stageSlot,
+            )?.id ??
+            metaRef.current.members.find((m) => m.actorType === "agent" && m.agent?.isActive !== false)?.id ??
+            currentMember.id);
+
+      const task: Task = {
+        id: realId,
+        title: sub.title.trim() || "拆单子任务",
+        projectId: payload.projectId,
+        assigneeId: matchedAgent,
+        collaboratorIds: [],
+        priority: sub.riskLevel === "high" ? "high" : "mid",
+        dueDate: null,
+        column: "week",
+        completed: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        version: 1,
+        deviceId: sessionRef.current?.deviceId ?? null,
+        blockedByIds,
+        summary: sub.summary || payload.requirement,
+        executionState: "queued",
+        complexityTier: sub.complexityTier,
+        targetActorType: sub.targetActorType,
+        stageSlot: sub.stageSlot,
+        writeScope: sub.writeScope,
+        acceptanceCriteria: sub.acceptanceCriteria,
+        verifyCommandOverride: sub.verifyCommandOverride ?? null,
+        riskLevel: sub.riskLevel,
+        retryCount: 0,
+        maxRetries: activeOrchestrationConfig.stages[sub.stageSlot]?.maxAutoRetries ?? 3,
+      };
+      await taskRepository.save(task);
+      await enqueueChange("task", task, { triggerSync: false });
+      createdTasks.push(task);
+      newExtras[task.id] = {
+        subtasks: [],
+        blockedByIds,
+        startDate: null,
+        estimateHours: null,
+        isMilestone: false,
+        recurrence: null,
+        comments: [],
+        sourceNoteId: null,
+        summary: task.summary ?? "",
+      };
+      recordAuditEvent({
+        taskId: task.id,
+        projectId: task.projectId,
+        eventType: "decomposed",
+        actorId: currentMember.id,
+        actorName: currentMember.name,
+        actorType: "human",
+        summary: `智能拆单排入待领取（${sub.targetActorType === "human" ? "真人" : sub.stageSlot}）`,
+      });
+    }
+
+    setTasks((prev) => [...createdTasks, ...prev]);
+    updateMeta((prev) => ({
+      ...prev,
+      taskExtras: { ...prev.taskExtras, ...newExtras },
+    }));
+    setCaptureText("");
+    showToast(`已将 ${createdTasks.length} 张拆单任务排入待领取`);
+    if (sessionRef.current) void synchronize(sessionRef.current, apiUrlRef.current);
+  }
+
+  async function handleApproveTaskDelivery(task: Task) {
+    const nowIso = new Date().toISOString();
+    const approved: Task = {
+      ...task,
+      column: "done",
+      completed: true,
+      executionState: "completed",
+      claimLease: null,
+      version: task.version + 1,
+      updatedAt: nowIso,
+    };
+    await taskRepository.save(approved);
+    await enqueueChange("task", approved, { triggerSync: false });
+    recordAuditEvent({
+      taskId: task.id,
+      projectId: task.projectId,
+      eventType: "approved",
+      actorId: currentMember.id,
+      actorName: currentMember.name,
+      actorType: "human",
+      summary: `${currentMember.name} 验收通过并归档已完成`,
+    });
+
+    const nextTasks = tasksRef.current.map((item) => (item.id === approved.id ? approved : item));
+    const unlocked = getUnblockedDownstreamTasks(approved.id, nextTasks);
+    const unlockedIds = new Set(unlocked.map((t) => t.id));
+    for (const down of unlocked) {
+      const updatedDown: Task = {
+        ...down,
+        executionState: "queued",
+        version: down.version + 1,
+        updatedAt: nowIso,
+      };
+      await taskRepository.save(updatedDown);
+      await enqueueChange("task", updatedDown, { triggerSync: false });
+      recordAuditEvent({
+        taskId: down.id,
+        projectId: down.projectId,
+        eventType: "dependency_unblocked",
+        actorId: "system",
+        actorName: "DAG 调度器",
+        actorType: "system",
+        summary: `上游「${approved.title}」验收通过，自动解锁本任务`,
+      });
+    }
+
+    setTasks(
+      nextTasks.map((t) =>
+        unlockedIds.has(t.id) ? { ...t, executionState: "queued", version: t.version + 1, updatedAt: nowIso } : t,
+      ),
+    );
+    showToast(unlocked.length > 0 ? `验收通过，已自动解锁 ${unlocked.length} 项下游任务` : "验收通过，已归档已完成");
+    if (sessionRef.current) void synchronize(sessionRef.current, apiUrlRef.current);
+  }
+
+  async function handleRejectTaskDelivery(task: Task, reason: string, promoteToRule: boolean) {
+    const nowIso = new Date().toISOString();
+    const retryCount = (task.retryCount ?? 0) + 1;
+    const maxRetries = task.maxRetries ?? 3;
+    const circuitBroken = retryCount >= maxRetries;
+    let promotedRule: ProjectDevRule | null = null;
+
+    if (promoteToRule && task.projectId) {
+      promotedRule = {
+        id: createId(),
+        projectId: task.projectId,
+        content: reason,
+        sourceTaskId: task.id,
+        createdBy: currentMember.name,
+        status: "active",
+        version: 1,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await storage.projectRules.save(promotedRule);
+      updateMeta((prev) => ({
+        ...prev,
+        projectRules: [promotedRule!, ...(prev.projectRules ?? [])],
+      }));
+    }
+
+    const updated: Task = {
+      ...task,
+      column: "week",
+      completed: false,
+      executionState: circuitBroken ? "needs_decision" : "queued",
+      retryCount,
+      claimLease: null,
+      lastFeedback: {
+        round: retryCount,
+        reason,
+        reviewerId: currentMember.id,
+        reviewerName: currentMember.name,
+        promotedRuleId: promotedRule?.id ?? null,
+        createdAt: nowIso,
+      },
+      pendingDecision: circuitBroken
+        ? {
+            id: createId(),
+            kind: "circuit_breaker",
+            question: `任务已连续打回第 ${retryCount} 轮触发熔断：${reason}`,
+            options: ["附提示解锁重试", "转交真人处理"],
+            recommendedIndex: 0,
+            createdAt: nowIso,
+          }
+        : (task.pendingDecision ?? null),
+      version: task.version + 1,
+      updatedAt: nowIso,
+    };
+    await taskRepository.save(updated);
+    await enqueueChange("task", updated);
+    setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    recordAuditEvent({
+      taskId: task.id,
+      projectId: task.projectId,
+      eventType: circuitBroken ? "circuit_broken" : "changes_requested",
+      actorId: currentMember.id,
+      actorName: currentMember.name,
+      actorType: "human",
+      summary: `${currentMember.name} 打回第 ${retryCount} 轮${promotedRule ? "（已沉淀为项目规范）" : ""}：${reason}`,
+    });
+    showToast(
+      circuitBroken
+        ? "已达 3 轮熔断上限，已转入待拍板"
+        : promotedRule
+          ? "已打回待领取（下次将自动升档）并沉淀为项目规范"
+          : "已打回待领取，下轮将自动升档模型",
+    );
+  }
+
+  async function handleAnswerTaskDecision(task: Task, answer: string, action: "resume" | "takeover") {
+    const nowIso = new Date().toISOString();
+    const wasBreaker = task.pendingDecision?.kind === "circuit_breaker";
+    const updated: Task = {
+      ...task,
+      column: action === "takeover" ? "doing" : "week",
+      assigneeId: action === "takeover" ? currentMember.id : task.assigneeId,
+      targetActorType: action === "takeover" ? "human" : task.targetActorType,
+      executionState: action === "takeover" ? "coding" : "queued",
+      retryCount: wasBreaker ? 0 : (task.retryCount ?? 0),
+      pendingDecision: task.pendingDecision
+        ? {
+            ...task.pendingDecision,
+            answer,
+            answeredBy: currentMember.name,
+            answeredAt: nowIso,
+          }
+        : null,
+      version: task.version + 1,
+      updatedAt: nowIso,
+    };
+    await taskRepository.save(updated);
+    await enqueueChange("task", updated);
+    setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    recordAuditEvent({
+      taskId: task.id,
+      projectId: task.projectId,
+      eventType: wasBreaker ? "circuit_reset" : "decision_answered",
+      actorId: currentMember.id,
+      actorName: currentMember.name,
+      actorType: "human",
+      summary:
+        action === "takeover"
+          ? `${currentMember.name} 拍板并转为真人接手：${answer}`
+          : `${currentMember.name} 完成拍板并恢复派单：${answer}`,
+    });
+    showToast(action === "takeover" ? "已转为真人接手执行" : "已拍板并恢复派单队列");
+  }
+
+  async function handleSendHumanSteer(task: Task, instruction: string) {
+    const nowIso = new Date().toISOString();
+    const updated: Task = {
+      ...task,
+      pendingHumanSteer: {
+        id: createId(),
+        instruction,
+        createdAt: nowIso,
+        authorName: currentMember.name,
+        deliveredAt: null,
+      },
+      version: task.version + 1,
+      updatedAt: nowIso,
+    };
+    await taskRepository.save(updated);
+    await enqueueChange("task", updated);
+    setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    recordAuditEvent({
+      taskId: task.id,
+      projectId: task.projectId,
+      eventType: "human_steer_sent",
+      actorId: currentMember.id,
+      actorName: currentMember.name,
+      actorType: "human",
+      summary: `发送中途叮嘱：${instruction}`,
+    });
+    showToast("中途叮嘱已落盘，随下次心跳实时送达");
+  }
+
+  async function handleReleaseTaskLease(task: Task) {
+    const nowIso = new Date().toISOString();
+    const updated: Task = {
+      ...task,
+      column: "week",
+      executionState: "queued",
+      claimLease: null,
+      version: task.version + 1,
+      updatedAt: nowIso,
+    };
+    await taskRepository.save(updated);
+    await enqueueChange("task", updated);
+    setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    recordAuditEvent({
+      taskId: task.id,
+      projectId: task.projectId,
+      eventType: "human_takeover",
+      actorId: currentMember.id,
+      actorName: currentMember.name,
+      actorType: "human",
+      summary: `${currentMember.name} 强制收回认领锁，任务退回待领取`,
+    });
+    showToast("已收回认领锁");
+  }
+
+  async function handleSubmitHumanDelivery(
+    task: Task,
+    partial: Omit<TaskDeliveryReceipt, "actorId" | "actorName" | "actorType" | "deliveredAt">,
+  ) {
+    const nowIso = new Date().toISOString();
+    const receipt: TaskDeliveryReceipt = {
+      ...partial,
+      id: createId(),
+      round: (task.deliveryHistory?.length ?? 0) + 1,
+      actorId: currentMember.id,
+      actorName: currentMember.name,
+      actorType: "human",
+      deliveredAt: nowIso,
+    };
+    const updated: Task = {
+      ...task,
+      column: "review",
+      executionState: "awaiting_human_review",
+      deliveryReceipt: receipt,
+      deliveryHistory: [...(task.deliveryHistory ?? []), receipt].slice(-5),
+      progressPulse: { stage: 5, label: "待复核", detail: receipt.summary, updatedAt: nowIso },
+      version: task.version + 1,
+      updatedAt: nowIso,
+    };
+    await taskRepository.save(updated);
+    await enqueueChange("task", updated);
+    setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    recordAuditEvent({
+      taskId: task.id,
+      projectId: task.projectId,
+      eventType: "delivered",
+      actorId: currentMember.id,
+      actorName: currentMember.name,
+      actorType: "human",
+      summary: `${currentMember.name} 提交人工交付反馈单，待复核`,
+    });
+    showToast("交付单已提交至待复核列");
+  }
+
+  function handleSaveProjectProfile(updatedProject: WorkspaceProject) {
+    updateMeta((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === updatedProject.id ? updatedProject : p)),
+    }));
+    showToast(`已更新「${updatedProject.name}」研发档案`);
+  }
+
+  async function handleAddProjectRule(projectId: string, content: string) {
+    const nowIso = new Date().toISOString();
+    const rule: ProjectDevRule = {
+      id: createId(),
+      projectId,
+      content,
+      createdBy: currentMember.name,
+      status: "active",
+      version: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await storage.projectRules.save(rule);
+    updateMeta((prev) => ({
+      ...prev,
+      projectRules: [rule, ...(prev.projectRules ?? [])],
+    }));
+    showToast("已沉淀新的项目长期规范");
+  }
+
+  async function handleDeleteProjectRule(ruleId: string) {
+    await storage.projectRules.remove(ruleId);
+    updateMeta((prev) => ({
+      ...prev,
+      projectRules: (prev.projectRules ?? []).filter((r) => r.id !== ruleId),
+    }));
+  }
+
+  function handleAddAgent(agent: TeamMember) {
+    updateMeta((prev) => ({
+      ...prev,
+      members: [...prev.members, agent],
+    }));
+    showToast(`已添加 Agent「${agent.name}」`);
+  }
+
+  function handleToggleAgentActive(memberId: string) {
+    updateMeta((prev) => ({
+      ...prev,
+      members: prev.members.map((m) =>
+        m.id === memberId && m.agent ? { ...m, agent: { ...m.agent, isActive: !m.agent.isActive } } : m,
+      ),
+    }));
+  }
+
+  async function handleCreateAgentToken(
+    agent: TeamMember,
+  ): Promise<{ token: string; meta: AgentTokenMetadata } | null> {
+    const nativeCreated = await createNativeAgentToken({ agentId: agent.id, label: agent.name });
+    if (nativeCreated) {
+      const tokenMeta: AgentTokenMetadata = {
+        id: nativeCreated.id,
+        agentId: nativeCreated.agentId,
+        label: nativeCreated.label,
+        tokenPrefix: nativeCreated.tokenPrefix,
+        scopes: ["tasks:read", "tasks:work", "projects:dev_read", "rules:read", "orchestration:read_rendered"],
+        createdAt: nativeCreated.createdAt,
+      };
+      updateMeta((prev) => ({ ...prev, agentTokens: [tokenMeta, ...(prev.agentTokens ?? [])] }));
+      return { token: nativeCreated.token, meta: tokenMeta };
+    }
+    const rawBytes = new Uint8Array(20);
+    crypto.getRandomValues(rawBytes);
+    const hex = Array.from(rawBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    const token = `ff_ag_${hex}`;
+    const tokenMeta: AgentTokenMetadata = {
+      id: createId(),
+      agentId: agent.id,
+      label: agent.name,
+      tokenPrefix: `${token.slice(0, 12)}...`,
+      scopes: ["tasks:read", "tasks:work", "projects:dev_read", "rules:read", "orchestration:read_rendered"],
+      createdAt: new Date().toISOString(),
+    };
+    updateMeta((prev) => ({ ...prev, agentTokens: [tokenMeta, ...(prev.agentTokens ?? [])] }));
+    return { token, meta: tokenMeta };
+  }
+
+  async function handleRevokeAgentToken(tokenId: string) {
+    await revokeNativeAgentToken(tokenId);
+    const nowIso = new Date().toISOString();
+    updateMeta((prev) => ({
+      ...prev,
+      agentTokens: (prev.agentTokens ?? []).map((t) => (t.id === tokenId ? { ...t, revokedAt: nowIso } : t)),
+    }));
+    showToast("Agent 凭证已吊销");
+  }
   const currentMember = meta.members[0] ?? DEFAULT_MEMBERS[0]!;
   const syncedWorkspace = useMemo(
     () => (session ? (workspaces.find((ws) => ws.id === session.workspaceId) ?? null) : null),
@@ -2612,12 +3176,32 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
             className={`ff-filter-chip ${kanbanBacklogOpen ? "is-active" : ""}`}
             aria-label="打开待排期托盘"
             aria-expanded={kanbanBacklogOpen}
-            onClick={() => setKanbanBacklogOpen((prev) => !prev)}
+            onClick={() => {
+              setKanbanBacklogOpen((prev) => !prev);
+              setDecisionTrayOpen(false);
+            }}
           >
             <Inbox size={13} strokeWidth={1.5} />
-            <span>待排期</span>
+            <span>需求池</span>
             <span className="ff-mono">{backlogCount}</span>
           </button>
+
+          {needsDecisionTasks.length > 0 ? (
+            <button
+              type="button"
+              className={`ff-filter-chip is-decision-alert ${decisionTrayOpen ? "is-active" : ""}`}
+              aria-label="打开待拍板队列"
+              aria-expanded={decisionTrayOpen}
+              onClick={() => {
+                setDecisionTrayOpen((prev) => !prev);
+                setKanbanBacklogOpen(false);
+              }}
+            >
+              <HelpCircle size={13} strokeWidth={1.6} />
+              <span>待拍板</span>
+              <span className="ff-mono">{needsDecisionTasks.length}</span>
+            </button>
+          ) : null}
 
           <div className="ff-team-avatar-bar" role="group" aria-label="团队头像负载与拖放转派栏">
             <button
@@ -2632,6 +3216,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               const isBusy = doing >= 3;
               const isSelected = kanbanMemberFilter === member.id;
               const isDropOver = kanbanDragHoverMemberId === member.id;
+              const isAgent = member.actorType === "agent";
               return (
                 <button
                   key={member.id}
@@ -2639,13 +3224,15 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                   data-drop-member={member.id}
                   className={`ff-avatar-load-pill ${isSelected ? "is-active" : ""} ${isBusy ? "is-busy" : ""} ${
                     isDropOver ? "is-drop-hover" : ""
-                  }`}
-                  title={`${member.name} · 进行中 ${doing} 项（点击过滤 / 拖卡片到此转派）`}
+                  } ${isAgent ? "is-agent-pill" : ""}`}
+                  title={`${member.name}${isAgent ? " (Agent)" : ""} · 处理中 ${doing} 项（点击过滤 / 拖卡片到此转派）`}
                   aria-label={`过滤或转派给 ${member.name}`}
                   aria-pressed={isSelected}
                   onClick={() => setKanbanMemberFilter(isSelected ? "all" : member.id)}
                 >
-                  <span className="ff-mini-dot-avatar">{member.short}</span>
+                  <span className={`ff-mini-dot-avatar ${isAgent ? "is-agent" : ""}`}>
+                    {isAgent ? <Bot size={11} strokeWidth={1.7} /> : member.short}
+                  </span>
                   <span className="ff-avatar-load-count ff-mono">{doing}</span>
                 </button>
               );
@@ -2680,23 +3267,59 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                   <span>全部项目</span>
                 </button>
                 {meta.projects.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    role="menuitem"
-                    className={`ff-project-dropdown-item ${selectedProjectFilter === p.id ? "is-active" : ""}`}
-                    onClick={() => {
-                      setSelectedProjectFilter(p.id);
-                      setKanbanProjectMenuOpen(false);
-                    }}
-                  >
-                    <span className="ff-project-dot" style={{ backgroundColor: p.dotColor }} />
-                    <span>{p.name}</span>
-                  </button>
+                  <div key={p.id} className="ff-project-dropdown-row">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`ff-project-dropdown-item ${selectedProjectFilter === p.id ? "is-active" : ""}`}
+                      onClick={() => {
+                        setSelectedProjectFilter(p.id);
+                        setKanbanProjectMenuOpen(false);
+                      }}
+                    >
+                      <span className="ff-project-dot" style={{ backgroundColor: p.dotColor }} />
+                      <span>{p.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ff-icon-btn-xs"
+                      aria-label={`编辑项目 ${p.name} 研发档案`}
+                      title="项目研发档案与规范"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setKanbanProjectMenuOpen(false);
+                        setProjectProfileId(p.id);
+                      }}
+                    >
+                      <Settings2 size={12} strokeWidth={1.5} />
+                    </button>
+                  </div>
                 ))}
               </div>
             ) : null}
           </div>
+
+          <button
+            type="button"
+            className="ff-filter-chip"
+            aria-label="打开智能拆单"
+            title="智能拆单预览确认卡"
+            onClick={() => setDecomposeOpen(true)}
+          >
+            <GitBranch size={13} strokeWidth={1.5} />
+            <span>拆单</span>
+          </button>
+
+          <button
+            type="button"
+            className="ff-filter-chip"
+            aria-label="打开编排配置"
+            title="后台编辑 6 环节模型与提示词"
+            onClick={() => setOrchestrationOpen(true)}
+          >
+            <Sliders size={13} strokeWidth={1.5} />
+            <span>编排</span>
+          </button>
 
           <div className="ff-segmented" role="tablist" aria-label="看板视图模式">
             {(
@@ -2910,6 +3533,7 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               taskCount={activeTaskCount}
               noteCount={inboxNoteCount}
               pendingLedgerCount={totalPendingLedgerCount}
+              pendingBoardCount={totalPendingBoardCount}
               onQuickCapture={() => setSpotlightOpen((prev) => !prev)}
               onSelectView={handleSelectView}
               onToggleSidebar={() => setSidebarExpanded((prev) => !prev)}
@@ -2961,6 +3585,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
               onExport={() => void handleExport()}
               onImport={(file) => void handleImport(file)}
               onResetDemo={() => void handleResetDemo()}
+              onOpenOrchestration={() => setOrchestrationOpen(true)}
+              onOpenAgentRoster={() => setAgentRosterOpen(true)}
+              loopbackBindAddr={loopbackInfo?.running ? loopbackInfo.bindAddr : undefined}
             />
           </div>
         ) : null}
@@ -3066,6 +3693,9 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                 onResetDemo={() => void handleResetDemo()}
                 onBeforeFileDialog={() => void panelSetBlurLock(true)}
                 onAfterFileDialog={() => void panelSetBlurLock(false)}
+                onOpenOrchestration={() => setOrchestrationOpen(true)}
+                onOpenAgentRoster={() => setAgentRosterOpen(true)}
+                loopbackBindAddr={loopbackInfo?.running ? loopbackInfo.bindAddr : undefined}
               />
             </div>
           ) : null}
@@ -3108,8 +3738,10 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                   memberFilter={kanbanMemberFilter}
                   selectedProjectFilter={selectedProjectFilter}
                   backlogOpen={kanbanBacklogOpen}
+                  decisionTrayOpen={decisionTrayOpen}
                   selectedTaskId={selection?.type === "task" ? selection.id : null}
                   onCloseBacklog={() => setKanbanBacklogOpen(false)}
+                  onCloseDecisionTray={() => setDecisionTrayOpen(false)}
                   onSelectTask={(taskId) =>
                     setSelection((prev) =>
                       prev?.type === "task" && prev.id === taskId ? null : { type: "task", id: taskId },
@@ -3233,8 +3865,15 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
                 members={meta.members}
                 currentMember={currentMember}
                 activeRole={activeRole}
+                taskEvents={meta.taskEvents ?? []}
                 onClose={() => setSelection(null)}
                 onUpdateTask={(task, patch) => void updateTask(task, patch)}
+                onApproveTaskDelivery={(task) => void handleApproveTaskDelivery(task)}
+                onRejectTaskDelivery={(task, reason, promote) => void handleRejectTaskDelivery(task, reason, promote)}
+                onAnswerTaskDecision={(task, answer, action) => void handleAnswerTaskDecision(task, answer, action)}
+                onSendHumanSteer={(task, instruction) => void handleSendHumanSteer(task, instruction)}
+                onReleaseTaskLease={(task) => void handleReleaseTaskLease(task)}
+                onSubmitHumanDelivery={(task, receipt) => void handleSubmitHumanDelivery(task, receipt)}
                 onDeleteTask={(task) => void deleteTask(task)}
                 onSaveAsTemplate={handleSaveAsTemplate}
                 onUpdateBill={(bill, patch) => void updateBill(bill, patch)}
@@ -3363,6 +4002,54 @@ function WorkspaceApp({ isNativePanel }: { isNativePanel: boolean }) {
         onClose={() => setQuickBillOpen(false)}
         onSubmit={(payload) => void handleQuickBillCreate(payload)}
         onAttachReceiptImages={(files) => void openStagingForLedgerInput({ files })}
+      />
+
+      <OrchestrationConfigModal
+        open={orchestrationOpen}
+        config={activeOrchestrationConfig}
+        activeProject={kanbanSelectedProject ?? meta.projects[0] ?? null}
+        projectRules={meta.projectRules ?? []}
+        members={meta.members}
+        readOnly={activeRole !== "owner" && activeRole !== "admin"}
+        onClose={() => setOrchestrationOpen(false)}
+        onSave={handleSaveOrchestrationConfig}
+      />
+
+      <DecompositionPreviewModal
+        open={decomposeOpen}
+        initialRequirement={captureText}
+        projects={meta.projects}
+        initialProjectId={selectedProjectFilter}
+        projectRules={meta.projectRules ?? []}
+        members={meta.members}
+        orchestrationConfig={activeOrchestrationConfig}
+        onClose={() => setDecomposeOpen(false)}
+        onConfirmDispatch={handleConfirmDecomposition}
+      />
+
+      <ProjectProfileModal
+        open={Boolean(projectProfileId)}
+        projects={meta.projects}
+        initialProjectId={projectProfileId}
+        members={meta.members}
+        projectRules={meta.projectRules ?? []}
+        onClose={() => setProjectProfileId(null)}
+        onSaveProject={handleSaveProjectProfile}
+        onAddProjectRule={(pid, content) => void handleAddProjectRule(pid, content)}
+        onDeleteProjectRule={(ruleId) => void handleDeleteProjectRule(ruleId)}
+      />
+
+      <AgentRosterModal
+        open={agentRosterOpen}
+        members={meta.members}
+        agentTokens={meta.agentTokens ?? []}
+        loopbackInfo={loopbackInfo}
+        apiUrl={apiUrl}
+        onClose={() => setAgentRosterOpen(false)}
+        onAddAgent={handleAddAgent}
+        onToggleAgentActive={handleToggleAgentActive}
+        onCreateToken={handleCreateAgentToken}
+        onRevokeToken={handleRevokeAgentToken}
       />
     </div>
   );

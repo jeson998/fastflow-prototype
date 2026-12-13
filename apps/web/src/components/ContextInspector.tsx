@@ -2,6 +2,7 @@ import {
   BILL_CATEGORIES,
   BILL_FLOW_LABELS,
   PAYMENT_ACCOUNTS,
+  PROGRESS_PULSE_STAGES,
   canApproveReimbursement,
   canEditBill,
   getAvailableReimbursementActions,
@@ -10,32 +11,44 @@ import {
   resolveBillDate,
   resolveBillFlowType,
   resolveBillScope,
+  resolveTaskExecutionState,
   wouldCreateDependencyCycle,
   type Bill,
   type BillFlowType,
   type Note,
   type Task,
+  type TaskAuditEvent,
   type TaskColumn,
   type TaskComment,
+  type TaskDeliveryReceipt,
   type TaskPriority,
   type TaskRecurrenceFrequency,
   type WorkspaceFinanceRole,
 } from "@fastflow/domain";
 import {
+  AlertTriangle,
   ArrowRight,
   BookmarkPlus,
+  Bot,
   Check,
+  CheckCircle2,
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Clock,
+  CornerUpLeft,
   Flag,
+  GitCommitHorizontal,
+  HelpCircle,
   Link2,
   MessageSquare,
   Pin,
   Plus,
   Repeat,
   Send,
+  ShieldCheck,
   Trash2,
+  UserCheck,
   Wallet,
   X,
 } from "lucide-react";
@@ -65,8 +78,18 @@ interface ContextInspectorProps {
   members: TeamMember[];
   currentMember: TeamMember;
   activeRole: WorkspaceFinanceRole;
+  taskEvents?: TaskAuditEvent[];
   onClose: () => void;
   onUpdateTask: (task: Task, extraPatch?: Partial<TaskExtra>) => void;
+  onApproveTaskDelivery?: (task: Task) => void;
+  onRejectTaskDelivery?: (task: Task, reason: string, promoteToRule: boolean) => void;
+  onAnswerTaskDecision?: (task: Task, answer: string, action: "resume" | "takeover") => void;
+  onSendHumanSteer?: (task: Task, instruction: string) => void;
+  onReleaseTaskLease?: (task: Task) => void;
+  onSubmitHumanDelivery?: (
+    task: Task,
+    receipt: Omit<TaskDeliveryReceipt, "actorId" | "actorName" | "actorType" | "deliveredAt">,
+  ) => void;
   onDeleteTask: (task: Task) => void;
   onSaveAsTemplate: (task: Task) => void;
   onUpdateBill: (bill: Bill, extraPatch?: Partial<BillExtra>) => void;
@@ -80,10 +103,10 @@ interface ContextInspectorProps {
 }
 
 const COLUMN_OPTIONS: { id: Exclude<TaskColumn, null>; label: string }[] = [
-  { id: "backlog", label: "待排期" },
-  { id: "week", label: "本周待办" },
-  { id: "doing", label: "进行中" },
-  { id: "review", label: "待验收" },
+  { id: "backlog", label: "需求池" },
+  { id: "week", label: "待领取" },
+  { id: "doing", label: "处理中" },
+  { id: "review", label: "待复核" },
   { id: "done", label: "已完成" },
 ];
 
@@ -137,8 +160,15 @@ export function ContextInspector({
   members,
   currentMember,
   activeRole,
+  taskEvents = [],
   onClose,
   onUpdateTask,
+  onApproveTaskDelivery,
+  onRejectTaskDelivery,
+  onAnswerTaskDecision,
+  onSendHumanSteer,
+  onReleaseTaskLease,
+  onSubmitHumanDelivery,
   onDeleteTask,
   onSaveAsTemplate,
   onUpdateBill,
@@ -156,6 +186,14 @@ export function ContextInspector({
   const [depWarning, setDepWarning] = useState("");
   const [commentText, setCommentText] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
+  const [promoteRule, setPromoteRule] = useState(true);
+  const [decisionReply, setDecisionReply] = useState("");
+  const [steerText, setSteerText] = useState("");
+  const [humanDeliverOpen, setHumanDeliverOpen] = useState(false);
+  const [humanDeliverSummary, setHumanDeliverSummary] = useState("");
+  const [humanDeliverCommit, setHumanDeliverCommit] = useState("");
 
   if (!selection) return null;
 
@@ -176,6 +214,15 @@ export function ContextInspector({
     };
 
     const sourceNote = extra.sourceNoteId ? notes.find((n) => n.id === extra.sourceNoteId) : null;
+    const execState = resolveTaskExecutionState(task);
+    const showDecisionHero =
+      execState === "needs_decision" || Boolean(task.pendingDecision && !task.pendingDecision.answeredAt);
+    const showReviewHero = !showDecisionHero && (task.column === "review" || Boolean(task.deliveryReceipt));
+    const showExecutionHero = !showDecisionHero && !showReviewHero && task.column === "doing" && !task.completed;
+    const auditForTask = taskEvents
+      .filter((ev) => ev.taskId === task.id)
+      .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
+      .slice(0, 8);
 
     // Build normalized graph snapshot for accurate cycle detection & downstream lookup
     const tasksWithDeps = tasks.map((item) => ({
@@ -287,6 +334,281 @@ export function ContextInspector({
               onChange={(event) => onUpdateTask({ ...task, title: event.target.value })}
             />
           </div>
+
+          {showDecisionHero && task.pendingDecision ? (
+            <section className="ff-hero-card is-warning" aria-label="待您拍板卡">
+              <div className="ff-hero-head">
+                <span className="ff-hero-title">
+                  {task.pendingDecision.kind === "circuit_breaker" ? (
+                    <AlertTriangle size={15} strokeWidth={1.6} />
+                  ) : (
+                    <HelpCircle size={15} strokeWidth={1.6} />
+                  )}
+                  <span>
+                    {task.pendingDecision.kind === "circuit_breaker" ? "3 轮熔断待拍板" : "Agent 探路反问 · 待拍板"}
+                  </span>
+                </span>
+              </div>
+              <p className="ff-hero-summary">{task.pendingDecision.question}</p>
+              {task.pendingDecision.options.length > 0 ? (
+                <div className="ff-chip-wrap">
+                  {task.pendingDecision.options.map((opt, idx) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      className={`ff-option-chip ${idx === task.pendingDecision?.recommendedIndex ? "is-active" : ""}`}
+                      onClick={() => {
+                        onAnswerTaskDecision?.(task, opt, "resume");
+                        setDecisionReply("");
+                      }}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <div className="ff-hero-input-row">
+                <input
+                  aria-label="输入拍板答复"
+                  className="ff-field-input"
+                  value={decisionReply}
+                  onChange={(e) => setDecisionReply(e.target.value)}
+                  placeholder="或输入一句话拍板指引…"
+                />
+                <button
+                  type="button"
+                  className="ff-btn-primary ff-btn-xs"
+                  onClick={() => {
+                    onAnswerTaskDecision?.(
+                      task,
+                      decisionReply.trim() || task.pendingDecision?.options[0] || "已确认，继续执行",
+                      "resume",
+                    );
+                    setDecisionReply("");
+                  }}
+                >
+                  拍板恢复
+                </button>
+                <button
+                  type="button"
+                  className="ff-btn-secondary ff-btn-xs"
+                  onClick={() => {
+                    onAnswerTaskDecision?.(task, decisionReply.trim() || "转由真人接手处理", "takeover");
+                    setDecisionReply("");
+                  }}
+                >
+                  <UserCheck size={13} strokeWidth={1.5} />
+                  <span>转交真人</span>
+                </button>
+              </div>
+            </section>
+          ) : null}
+
+          {showReviewHero ? (
+            <section className="ff-hero-card is-review" aria-label="交付反馈单">
+              <div className="ff-hero-head">
+                <span className="ff-hero-title">
+                  <CheckCircle2 size={15} strokeWidth={1.6} />
+                  <span>交付反馈单</span>
+                </span>
+                {task.deliveryReceipt?.verifyExitCode === 0 ? (
+                  <span className="ff-tag-pill is-positive ff-mono">门禁 Exit 0</span>
+                ) : task.deliveryReceipt?.verifyExitCode !== undefined &&
+                  task.deliveryReceipt?.verifyExitCode !== null ? (
+                  <span className="ff-tag-pill is-warning ff-mono">Exit {task.deliveryReceipt.verifyExitCode}</span>
+                ) : null}
+              </div>
+
+              {task.deliveryReceipt ? (
+                <>
+                  <p className="ff-hero-summary">{task.deliveryReceipt.summary}</p>
+                  <div className="ff-hero-meta ff-mono">
+                    <span>
+                      执行：{task.deliveryReceipt.actorName}
+                      {task.deliveryReceipt.durationSec
+                        ? ` · ${Math.max(1, Math.round(task.deliveryReceipt.durationSec / 60))}m`
+                        : ""}
+                    </span>
+                    {task.deliveryReceipt.commitSha ? (
+                      <span className="ff-hero-commit">
+                        <GitCommitHorizontal size={12} strokeWidth={1.5} />
+                        {task.deliveryReceipt.commitSha.slice(0, 7)}
+                      </span>
+                    ) : null}
+                    {task.deliveryReceipt.branch ? <span>{task.deliveryReceipt.branch}</span> : null}
+                  </div>
+                  {task.deliveryReceipt.reviewerVerdict ? (
+                    <div className="ff-hero-reviewer">
+                      <ShieldCheck size={13} strokeWidth={1.5} />
+                      <span>
+                        异构审查 ({task.deliveryReceipt.reviewerModelId ?? "cross_review"}):{" "}
+                        {task.deliveryReceipt.reviewerVerdict === "approved" ? "通过" : "建议修改"}
+                        {task.deliveryReceipt.reviewerNotes ? ` · ${task.deliveryReceipt.reviewerNotes}` : ""}
+                      </span>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <p className="ff-muted-text">任务已进入待复核列，可直接验收通过或打回修改。</p>
+              )}
+
+              {task.column === "review" ? (
+                <div className="ff-hero-actions">
+                  <button
+                    type="button"
+                    className="ff-btn-primary ff-btn-xs"
+                    onClick={() => onApproveTaskDelivery?.(task)}
+                  >
+                    <Check size={13} strokeWidth={1.7} />
+                    <span>验收通过</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ff-btn-secondary ff-btn-xs"
+                    onClick={() => setRejectOpen((prev) => !prev)}
+                  >
+                    <CornerUpLeft size={13} strokeWidth={1.5} />
+                    <span>打回修改</span>
+                  </button>
+                </div>
+              ) : null}
+
+              {rejectOpen && task.column === "review" ? (
+                <form
+                  className="ff-reject-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!rejectReason.trim()) return;
+                    onRejectTaskDelivery?.(task, rejectReason.trim(), promoteRule);
+                    setRejectReason("");
+                    setRejectOpen(false);
+                  }}
+                >
+                  <textarea
+                    aria-label="打回修改意见"
+                    className="ff-field-textarea"
+                    rows={2}
+                    value={rejectReason}
+                    onChange={(e) => setRejectReason(e.target.value)}
+                    placeholder="填写打回意见（下次派单将自动升档模型并注入此意见）…"
+                    autoFocus
+                  />
+                  <div className="ff-reject-foot">
+                    <label className="ff-checkbox-row">
+                      <input type="checkbox" checked={promoteRule} onChange={(e) => setPromoteRule(e.target.checked)} />
+                      <span>沉淀为该项目长期规范</span>
+                    </label>
+                    <button type="submit" disabled={!rejectReason.trim()} className="ff-btn-primary ff-btn-xs">
+                      确认打回
+                    </button>
+                  </div>
+                </form>
+              ) : null}
+            </section>
+          ) : null}
+
+          {showExecutionHero ? (
+            <section className="ff-hero-card is-running" aria-label="执行脉搏与中途叮嘱">
+              <div className="ff-hero-head">
+                <span className="ff-hero-title">
+                  <Bot size={15} strokeWidth={1.6} />
+                  <span>执行中{task.claimLease?.assignedModelId ? ` · ${task.claimLease.assignedModelId}` : ""}</span>
+                </span>
+                {task.claimLease ? (
+                  <button type="button" className="ff-text-link" onClick={() => onReleaseTaskLease?.(task)}>
+                    强制收回锁
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="ff-pulse-strip" aria-label="五段式进度脉冲">
+                {PROGRESS_PULSE_STAGES.map((st) => {
+                  const currentStage = task.progressPulse?.stage ?? 1;
+                  const active = st.stage <= currentStage;
+                  return (
+                    <span key={st.stage} className={`ff-pulse-step ${active ? "is-done" : ""}`}>
+                      {st.stage}.{st.label}
+                    </span>
+                  );
+                })}
+              </div>
+
+              {task.preflightPlan ? <p className="ff-hero-plan">30s 探路方案：{task.preflightPlan.summary}</p> : null}
+
+              {task.pendingHumanSteer ? (
+                <p className="ff-hero-steer-status">
+                  已发中途叮嘱：{task.pendingHumanSteer.instruction}（
+                  {task.pendingHumanSteer.deliveredAt ? "已随心跳送达" : "等待下次心跳捎带"}）
+                </p>
+              ) : null}
+
+              <form
+                className="ff-hero-input-row"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!steerText.trim()) return;
+                  onSendHumanSteer?.(task, steerText.trim());
+                  setSteerText("");
+                }}
+              >
+                <input
+                  aria-label="发送中途叮嘱"
+                  className="ff-field-input"
+                  value={steerText}
+                  onChange={(e) => setSteerText(e.target.value)}
+                  placeholder="发送中途叮嘱（随下次心跳实时捎带，不打断执行）…"
+                />
+                <button type="submit" disabled={!steerText.trim()} className="ff-btn-secondary ff-btn-xs">
+                  叮嘱
+                </button>
+              </form>
+
+              <div className="ff-hero-actions">
+                <button type="button" className="ff-text-link" onClick={() => setHumanDeliverOpen((prev) => !prev)}>
+                  {humanDeliverOpen ? "收起交付表单" : "人工提交交付单并送审 →"}
+                </button>
+              </div>
+
+              {humanDeliverOpen ? (
+                <form
+                  className="ff-reject-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!humanDeliverSummary.trim()) return;
+                    onSubmitHumanDelivery?.(task, {
+                      summary: humanDeliverSummary.trim(),
+                      commitSha: humanDeliverCommit.trim() || null,
+                      verifyExitCode: 0,
+                      reviewerVerdict: "skipped",
+                    });
+                    setHumanDeliverSummary("");
+                    setHumanDeliverCommit("");
+                    setHumanDeliverOpen(false);
+                  }}
+                >
+                  <input
+                    aria-label="人工交付摘要"
+                    className="ff-field-input"
+                    value={humanDeliverSummary}
+                    onChange={(e) => setHumanDeliverSummary(e.target.value)}
+                    placeholder="填写本次完成摘要…"
+                  />
+                  <div className="ff-hero-input-row">
+                    <input
+                      aria-label="提交 Commit SHA"
+                      className="ff-field-input ff-mono"
+                      value={humanDeliverCommit}
+                      onChange={(e) => setHumanDeliverCommit(e.target.value)}
+                      placeholder="Commit SHA（选填）"
+                    />
+                    <button type="submit" disabled={!humanDeliverSummary.trim()} className="ff-btn-primary ff-btn-xs">
+                      提交待复核
+                    </button>
+                  </div>
+                </form>
+              ) : null}
+            </section>
+          ) : null}
 
           {sourceNote ? (
             <div className="ff-inspector-section">
@@ -719,6 +1041,25 @@ export function ContextInspector({
                   placeholder="补充背景或验收标准"
                 />
               </div>
+            </div>
+          ) : null}
+
+          {auditForTask.length > 0 ? (
+            <div className="ff-inspector-section ff-audit-section" aria-label="流转审计时间线">
+              <div className="ff-inspector-label-row">
+                <span className="ff-inspector-label">
+                  <Clock size={12} strokeWidth={1.5} /> 流转审计时间线
+                </span>
+                <span className="ff-mono ff-muted-text">{auditForTask.length}</span>
+              </div>
+              <ul className="ff-audit-list">
+                {auditForTask.map((ev) => (
+                  <li key={ev.id} className="ff-audit-row">
+                    <span className="ff-mono ff-muted-text">{formatCommentTime(ev.occurredAt)}</span>
+                    <span className="ff-audit-summary">{ev.summary}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
           ) : null}
         </div>

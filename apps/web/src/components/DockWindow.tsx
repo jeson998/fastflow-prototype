@@ -36,12 +36,14 @@ export function DockWindow() {
       syncConnected: false,
       syncState: "offline",
       pendingLedgerCount: 0,
+      pendingBoardCount: 0,
     };
   });
 
   const effectiveTheme: ThemeMode = state.theme === "system" ? systemTheme : state.theme;
   const effectiveSyncState = state.syncState ?? (state.syncConnected ? "synced" : "offline");
   const pendingLedgerCount = state.pendingLedgerCount ?? 0;
+  const pendingBoardCount = state.pendingBoardCount ?? 0;
 
   useEffect(() => {
     document.documentElement.dataset.window = "dock";
@@ -127,6 +129,7 @@ export function DockWindow() {
             const Icon = item.icon;
             const isActive = state.panelVisible && state.view === item.id;
             const hasLedgerDot = item.id === "ledger" && pendingLedgerCount > 0;
+            const hasBoardDot = item.id === "board" && pendingBoardCount > 0;
             return (
               <button
                 key={item.id}
@@ -137,9 +140,11 @@ export function DockWindow() {
                 title={
                   hasLedgerDot
                     ? `${item.label}（${pendingLedgerCount} 笔待确认/待审批）`
-                    : isActive
-                      ? `${item.label}（再点收起面板）`
-                      : item.label
+                    : hasBoardDot
+                      ? `${item.label}（${pendingBoardCount} 项待复核/待拍板）`
+                      : isActive
+                        ? `${item.label}（再点收起面板）`
+                        : item.label
                 }
                 aria-label={item.label}
                 aria-current={isActive ? "page" : undefined}
@@ -147,7 +152,7 @@ export function DockWindow() {
                 <span className="ff-icon-slot">
                   <Icon size={18} strokeWidth={1.5} />
                 </span>
-                {hasLedgerDot ? <span className="ff-dock-badge-dot" aria-hidden="true" /> : null}
+                {hasLedgerDot || hasBoardDot ? <span className="ff-dock-badge-dot" aria-hidden="true" /> : null}
               </button>
             );
           })}

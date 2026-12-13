@@ -1,33 +1,44 @@
 import { DEFAULT_AI_CONFIG } from "@fastflow/ai";
 import {
   DEFAULT_FINANCE_BUDGETS,
+  createDefaultOrchestrationConfigSet,
+  mergeOrchestrationConfigSet,
   normalizeReimbursementStatus,
   type Bill,
   type FinanceBudgetConfig,
   type Note,
+  type OrchestrationConfigSet,
   type Project,
+  type ProjectDevRule,
   type Task,
+  type TaskAuditEvent,
 } from "@fastflow/domain";
 import {
   IndexedDbBillRepository,
   IndexedDbFinanceBudgetStore,
   IndexedDbKeyValueStore,
   IndexedDbNoteRepository,
+  IndexedDbOrchestrationConfigStore,
   IndexedDbOutboxRepository,
+  IndexedDbProjectRuleRepository,
   IndexedDbRemoteChangeApplier,
   IndexedDbSessionStore,
   IndexedDbSyncCursorStore,
+  IndexedDbTaskEventRepository,
   IndexedDbTaskRepository,
   SqliteBillRepository,
   SqliteFinanceBudgetStore,
   SqliteKeyValueStore,
   SqliteMemberRepository,
   SqliteNoteRepository,
+  SqliteOrchestrationConfigStore,
   SqliteOutboxRepository,
   SqliteProjectRepository,
+  SqliteProjectRuleRepository,
   SqliteRemoteChangeApplier,
   SqliteSessionStore,
   SqliteSyncCursorStore,
+  SqliteTaskEventRepository,
   SqliteTaskRepository,
   initializeIndexedDbStorage,
   initializeSqliteStorage,
@@ -102,6 +113,21 @@ export interface WorkspaceStorageRuntime {
   sessions: WorkspaceSessionStore;
   cursors: SyncCursorStore;
   budgets: WorkspaceBudgetStore;
+  orchestration: {
+    get(): Promise<OrchestrationConfigSet>;
+    set(config: OrchestrationConfigSet): Promise<void>;
+  };
+  taskEvents: {
+    list(): Promise<TaskAuditEvent[]>;
+    append(event: TaskAuditEvent): Promise<void>;
+    replaceAll(events: TaskAuditEvent[]): Promise<void>;
+  };
+  projectRules: {
+    list(): Promise<ProjectDevRule[]>;
+    save(rule: ProjectDevRule): Promise<void>;
+    remove(id: string): Promise<void>;
+    replaceAll(rules: ProjectDevRule[]): Promise<void>;
+  };
   applier: RemoteChangeApplier;
   transferStores: WorkspaceTransferStores;
   loadMeta(): Promise<WorkspaceMetaStore>;
@@ -161,6 +187,10 @@ function defaultMetaStore(): WorkspaceMetaStore {
     demoRole: "owner",
     aiConfig: { ...DEFAULT_AI_CONFIG, enabled: false },
     stagingBills: [],
+    orchestrationConfig: createDefaultOrchestrationConfigSet(),
+    projectRules: [],
+    taskEvents: [],
+    agentTokens: [],
   };
 }
 
@@ -213,6 +243,10 @@ function normalizeMetaStore(
           }
         : { ...DEFAULT_AI_CONFIG, enabled: false },
       stagingBills: Array.isArray(parsed.stagingBills) ? parsed.stagingBills : [],
+      orchestrationConfig: mergeOrchestrationConfigSet(parsed.orchestrationConfig),
+      projectRules: Array.isArray(parsed.projectRules) ? parsed.projectRules : [],
+      taskEvents: Array.isArray(parsed.taskEvents) ? parsed.taskEvents : [],
+      agentTokens: Array.isArray(parsed.agentTokens) ? parsed.agentTokens : [],
     };
   }
   return defaultMetaStore();
@@ -267,6 +301,16 @@ function workspaceProjectToDomain(project: WorkspaceProject): Project {
     archived: false,
     createdAt: now,
     updatedAt: now,
+    repoPath: project.repoPath ?? null,
+    repoUrl: project.repoUrl ?? null,
+    defaultBranch: project.defaultBranch ?? "main",
+    verifyCommand: project.verifyCommand ?? null,
+    dispatchPolicy: project.dispatchPolicy ?? "any",
+    preferredAgentId: project.preferredAgentId ?? null,
+    maxConcurrency: project.maxConcurrency ?? 1,
+    autoApproveLowRisk: Boolean(project.autoApproveLowRisk),
+    promptAddendum: project.promptAddendum ?? null,
+    stageModelOverrides: project.stageModelOverrides ?? null,
   };
 }
 
@@ -294,7 +338,19 @@ export function createWorkspaceStorage(driverOverride?: SqliteDriver): Workspace
     const sessions = new SqliteSessionStore(kv);
     const cursors = new SqliteSyncCursorStore(kv);
     const budgets = new SqliteFinanceBudgetStore(kv);
-    const applier = new SqliteRemoteChangeApplier(driver, { tasks, notes, bills, projects, metadata: kv });
+    const orchestration = new SqliteOrchestrationConfigStore(driver);
+    const taskEvents = new SqliteTaskEventRepository(driver);
+    const projectRules = new SqliteProjectRuleRepository(driver);
+    const applier = new SqliteRemoteChangeApplier(driver, {
+      tasks,
+      notes,
+      bills,
+      projects,
+      taskEvents,
+      projectRules,
+      orchestration,
+      metadata: kv,
+    });
 
     let initialized = false;
     const initialize = async () => {
@@ -344,25 +400,54 @@ export function createWorkspaceStorage(driverOverride?: SqliteDriver): Workspace
       sessions,
       cursors,
       budgets,
+      orchestration,
+      taskEvents,
+      projectRules,
       applier,
-      transferStores: { initialize, tasks, notes, bills, budgets },
+      transferStores: {
+        initialize,
+        tasks,
+        notes,
+        bills,
+        budgets,
+        taskEvents,
+        projectRules,
+        orchestrationConfig: orchestration,
+      },
       async loadMeta() {
         await initialize();
-        const [stored, storedBudgets] = await Promise.all([kv.get<WorkspaceMetaStore>(SQLITE_META_KEY), budgets.get()]);
-        if (stored) return normalizeMetaStore(stored, storedBudgets);
-        if (storedBudgets) return normalizeMetaStore(defaultMetaStore(), storedBudgets);
-        return defaultMetaStore();
+        const [stored, storedBudgets, storedOrch, storedRules, storedEvents] = await Promise.all([
+          kv.get<WorkspaceMetaStore>(SQLITE_META_KEY),
+          budgets.get(),
+          orchestration.get(),
+          projectRules.list(),
+          taskEvents.list(200),
+        ]);
+        const base = stored
+          ? normalizeMetaStore(stored, storedBudgets)
+          : storedBudgets
+            ? normalizeMetaStore(defaultMetaStore(), storedBudgets)
+            : defaultMetaStore();
+        return {
+          ...base,
+          orchestrationConfig: storedOrch,
+          projectRules: storedRules.length > 0 ? storedRules : (base.projectRules ?? []),
+          taskEvents: storedEvents.length > 0 ? storedEvents : (base.taskEvents ?? []),
+        };
       },
       async saveMeta(meta) {
         await initialize();
         const budgetConfig = buildBudgetConfigFromProjects(meta.projects, meta.budgetConfig);
+        const orch = mergeOrchestrationConfigSet(meta.orchestrationConfig);
         await Promise.all([
-          kv.set(SQLITE_META_KEY, { ...meta, budgetConfig }),
+          kv.set(SQLITE_META_KEY, { ...meta, budgetConfig, orchestrationConfig: orch }),
           budgets.set(budgetConfig),
+          orchestration.set(orch),
           projects.replaceAll(meta.projects.map(workspaceProjectToDomain)),
           members.replaceAll(meta.members),
+          ...(meta.projectRules ? [projectRules.replaceAll(meta.projectRules)] : []),
         ]);
-        writeLocalMetaStore({ ...meta, budgetConfig });
+        writeLocalMetaStore({ ...meta, budgetConfig, orchestrationConfig: orch });
       },
       async loadApiUrl() {
         await initialize();
@@ -386,6 +471,9 @@ export function createWorkspaceStorage(driverOverride?: SqliteDriver): Workspace
   const sessions = new IndexedDbSessionStore(kv);
   const cursors = new IndexedDbSyncCursorStore(kv);
   const budgets = new IndexedDbFinanceBudgetStore(kv);
+  const orchestration = new IndexedDbOrchestrationConfigStore(kv);
+  const taskEvents = new IndexedDbTaskEventRepository();
+  const projectRules = new IndexedDbProjectRuleRepository();
   const applier = new IndexedDbRemoteChangeApplier(tasks, notes, bills, kv);
 
   return {
@@ -398,19 +486,52 @@ export function createWorkspaceStorage(driverOverride?: SqliteDriver): Workspace
     sessions,
     cursors,
     budgets,
+    orchestration,
+    taskEvents,
+    projectRules,
     applier,
-    transferStores: { initialize: initializeIndexedDbStorage, tasks, notes, bills, budgets },
+    transferStores: {
+      initialize: initializeIndexedDbStorage,
+      tasks,
+      notes,
+      bills,
+      budgets,
+      taskEvents,
+      projectRules,
+      orchestrationConfig: orchestration,
+    },
     async loadMeta() {
       await initializeIndexedDbStorage();
-      const [stored, storedBudgets] = await Promise.all([kv.get<WorkspaceMetaStore>(SQLITE_META_KEY), budgets.get()]);
-      if (stored) return normalizeMetaStore(stored, storedBudgets);
-      return normalizeMetaStore(readLocalMetaStore(), storedBudgets);
+      const [stored, storedBudgets, storedOrch, storedRules, storedEvents] = await Promise.all([
+        kv.get<WorkspaceMetaStore>(SQLITE_META_KEY),
+        budgets.get(),
+        orchestration.get(),
+        projectRules.list(),
+        taskEvents.list(),
+      ]);
+      const base = stored
+        ? normalizeMetaStore(stored, storedBudgets)
+        : normalizeMetaStore(readLocalMetaStore(), storedBudgets);
+      return {
+        ...base,
+        orchestrationConfig: stored?.orchestrationConfig
+          ? mergeOrchestrationConfigSet(stored.orchestrationConfig)
+          : storedOrch,
+        projectRules: storedRules.length > 0 ? storedRules : (base.projectRules ?? []),
+        taskEvents: storedEvents.length > 0 ? storedEvents : (base.taskEvents ?? []),
+      };
     },
     async saveMeta(meta) {
       await initializeIndexedDbStorage();
       const budgetConfig = buildBudgetConfigFromProjects(meta.projects, meta.budgetConfig);
-      await Promise.all([kv.set(SQLITE_META_KEY, { ...meta, budgetConfig }), budgets.set(budgetConfig)]);
-      writeLocalMetaStore({ ...meta, budgetConfig });
+      const orch = mergeOrchestrationConfigSet(meta.orchestrationConfig);
+      await Promise.all([
+        kv.set(SQLITE_META_KEY, { ...meta, budgetConfig, orchestrationConfig: orch }),
+        budgets.set(budgetConfig),
+        orchestration.set(orch),
+        ...(meta.projectRules ? [projectRules.replaceAll(meta.projectRules)] : []),
+      ]);
+      writeLocalMetaStore({ ...meta, budgetConfig, orchestrationConfig: orch });
     },
     async loadApiUrl() {
       await initializeIndexedDbStorage();

@@ -16,6 +16,7 @@ interface DockProps {
   taskCount: number;
   noteCount: number;
   pendingLedgerCount: number;
+  pendingBoardCount?: number;
   onQuickCapture: () => void;
   onSelectView: (view: WorkspaceView) => void;
   onToggleSidebar: () => void;
@@ -43,6 +44,7 @@ export function Dock({
   taskCount,
   noteCount,
   pendingLedgerCount,
+  pendingBoardCount = 0,
   onQuickCapture,
   onSelectView,
   onToggleSidebar,
@@ -54,6 +56,7 @@ export function Dock({
 
   function badgeFor(view: WorkspaceView): number | null {
     if (view === "tasks" && taskCount > 0) return taskCount;
+    if (view === "board" && pendingBoardCount > 0) return pendingBoardCount;
     if (view === "notes" && noteCount > 0) return noteCount;
     if (view === "ledger" && pendingLedgerCount > 0) return pendingLedgerCount;
     return null;
@@ -79,7 +82,7 @@ export function Dock({
             {expanded ? (
               <div className="ff-brand-text">
                 <span className="ff-brand-name">快流 FastFlow</span>
-                <span className="ff-brand-sub">v0.2.0 轻巧工作台</span>
+                <span className="ff-brand-sub">v0.3.0 研发控制台</span>
               </div>
             ) : null}
             {expanded ? (
@@ -117,6 +120,7 @@ export function Dock({
           const isActive = activeView === item.id && (!isDesktop || panelOpen);
           const count = badgeFor(item.id);
           const hasLedgerDot = !expanded && item.id === "ledger" && pendingLedgerCount > 0;
+          const hasBoardDot = !expanded && item.id === "board" && pendingBoardCount > 0;
           return (
             <button
               key={item.id}
@@ -126,9 +130,11 @@ export function Dock({
               title={
                 hasLedgerDot
                   ? `${item.label}（${pendingLedgerCount} 笔待确认/待审批）`
-                  : isDesktop && isActive
-                    ? `${item.label}（再点收起面板）`
-                    : item.label
+                  : hasBoardDot
+                    ? `${item.label}（${pendingBoardCount} 项待复核/待拍板）`
+                    : isDesktop && isActive
+                      ? `${item.label}（再点收起面板）`
+                      : item.label
               }
               aria-label={item.label}
               aria-current={isActive ? "page" : undefined}
@@ -138,7 +144,7 @@ export function Dock({
               </span>
               {expanded ? <span className="ff-dock-label">{item.label}</span> : null}
               {expanded && count !== null ? <span className="ff-dock-count ff-mono">{count}</span> : null}
-              {hasLedgerDot ? <span className="ff-dock-badge-dot" aria-hidden="true" /> : null}
+              {hasLedgerDot || hasBoardDot ? <span className="ff-dock-badge-dot" aria-hidden="true" /> : null}
             </button>
           );
         })}
