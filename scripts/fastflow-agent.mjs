@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* global URLSearchParams, fetch, process */
 /**
- * FastFlow v0.3.1 Zero-Dependency Agent CLI (`fastflow-agent.mjs`)
+ * FastFlow v0.3.2 Zero-Dependency Agent CLI (`fastflow-agent.mjs`)
  * Usage:
  *   node scripts/fastflow-agent.mjs <command> [taskId|projectId] [options]
  *
@@ -86,7 +86,7 @@ async function main() {
   if (!command || command === "help" || flags.help) {
     process.stdout.write(
       [
-        "FastFlow v0.3.1 Agent CLI (zero-dependency)",
+        "FastFlow v0.3.2 Agent CLI (zero-dependency)",
         "Usage: node scripts/fastflow-agent.mjs <health|poll|context|claim|preflight|progress|heartbeat|ask|deliver|release|rules> [id] [options]",
         "Flags: --url <http://127.0.0.1:18787> --token <ff_ag_...>",
       ].join("\n") + "\n",

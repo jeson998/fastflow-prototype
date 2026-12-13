@@ -61,6 +61,32 @@ pub struct AgentMutatedEvent {
     pub occurred_at: String,
 }
 
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> bool {
+    let sql = format!("PRAGMA table_info({table})");
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
+        return false;
+    };
+    let found = rows
+        .filter_map(|r| r.ok())
+        .any(|name| name.eq_ignore_ascii_case(column));
+    found
+}
+
+fn ensure_column_exists(conn: &Connection, table: &str, column: &str, alter_sql: &str) {
+    if table_has_column(conn, table, column) {
+        return;
+    }
+    if let Err(err) = conn.execute(alter_sql, []) {
+        let msg = err.to_string().to_ascii_lowercase();
+        if !msg.contains("duplicate column") {
+            eprintln!("[fastflow] non-fatal column migration warning ({table}.{column}): {err}");
+        }
+    }
+}
+
 pub fn ensure_v030_tables(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS fastflow_task_events (
@@ -76,10 +102,6 @@ pub fn ensure_v030_tables(conn: &Connection) -> Result<(), String> {
              meta_json TEXT NOT NULL DEFAULT '{}',
              occurred_at TEXT NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS idx_fastflow_task_events_task_seq
-             ON fastflow_task_events (task_id, seq DESC);
-         CREATE INDEX IF NOT EXISTS idx_fastflow_task_events_project_seq
-             ON fastflow_task_events (project_id, seq ASC);
          CREATE TABLE IF NOT EXISTS fastflow_task_leases (
              task_id TEXT PRIMARY KEY,
              project_id TEXT,
@@ -96,8 +118,6 @@ pub fn ensure_v030_tables(conn: &Connection) -> Result<(), String> {
              last_heartbeat_at TEXT NOT NULL,
              expires_at TEXT NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS idx_fastflow_task_leases_project_expires
-             ON fastflow_task_leases (project_id, expires_at);
          CREATE TABLE IF NOT EXISTS fastflow_agent_tokens (
              id TEXT PRIMARY KEY,
              agent_id TEXT NOT NULL,
@@ -110,8 +130,6 @@ pub fn ensure_v030_tables(conn: &Connection) -> Result<(), String> {
              last_used_at TEXT,
              created_at TEXT NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS idx_fastflow_agent_tokens_agent
-             ON fastflow_agent_tokens (agent_id);
          CREATE TABLE IF NOT EXISTS fastflow_project_rules (
              id TEXT PRIMARY KEY,
              project_id TEXT NOT NULL,
@@ -123,8 +141,6 @@ pub fn ensure_v030_tables(conn: &Connection) -> Result<(), String> {
              created_at TEXT NOT NULL,
              updated_at TEXT NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS idx_fastflow_project_rules_project
-             ON fastflow_project_rules (project_id, status);
          CREATE TABLE IF NOT EXISTS fastflow_orchestration_configs (
              stage_key TEXT PRIMARY KEY,
              payload TEXT NOT NULL,
@@ -132,7 +148,108 @@ pub fn ensure_v030_tables(conn: &Connection) -> Result<(), String> {
              updated_at TEXT NOT NULL
          );",
     )
-    .map_err(|err| err.to_string())
+    .map_err(|err| err.to_string())?;
+
+    // Idempotent column upgrades for partial/older v0.3.x tables (never fails on existing columns)
+    ensure_column_exists(
+        conn,
+        "fastflow_task_events",
+        "meta_json",
+        "ALTER TABLE fastflow_task_events ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'",
+    );
+    ensure_column_exists(
+        conn,
+        "fastflow_task_leases",
+        "holder_name",
+        "ALTER TABLE fastflow_task_leases ADD COLUMN holder_name TEXT NOT NULL DEFAULT ''",
+    );
+    ensure_column_exists(
+        conn,
+        "fastflow_task_leases",
+        "holder_type",
+        "ALTER TABLE fastflow_task_leases ADD COLUMN holder_type TEXT NOT NULL DEFAULT 'agent'",
+    );
+    ensure_column_exists(
+        conn,
+        "fastflow_task_leases",
+        "session_ref",
+        "ALTER TABLE fastflow_task_leases ADD COLUMN session_ref TEXT",
+    );
+    ensure_column_exists(
+        conn,
+        "fastflow_task_leases",
+        "assigned_model_id",
+        "ALTER TABLE fastflow_task_leases ADD COLUMN assigned_model_id TEXT",
+    );
+    ensure_column_exists(
+        conn,
+        "fastflow_task_leases",
+        "assigned_provider",
+        "ALTER TABLE fastflow_task_leases ADD COLUMN assigned_provider TEXT",
+    );
+    ensure_column_exists(
+        conn,
+        "fastflow_task_leases",
+        "escalated_from_model_id",
+        "ALTER TABLE fastflow_task_leases ADD COLUMN escalated_from_model_id TEXT",
+    );
+    ensure_column_exists(
+        conn,
+        "fastflow_task_leases",
+        "state",
+        "ALTER TABLE fastflow_task_leases ADD COLUMN state TEXT NOT NULL DEFAULT 'active'",
+    );
+    ensure_column_exists(
+        conn,
+        "fastflow_agent_tokens",
+        "allowed_project_ids_json",
+        "ALTER TABLE fastflow_agent_tokens ADD COLUMN allowed_project_ids_json TEXT",
+    );
+    ensure_column_exists(
+        conn,
+        "fastflow_agent_tokens",
+        "revoked_at",
+        "ALTER TABLE fastflow_agent_tokens ADD COLUMN revoked_at TEXT",
+    );
+    ensure_column_exists(
+        conn,
+        "fastflow_agent_tokens",
+        "last_used_at",
+        "ALTER TABLE fastflow_agent_tokens ADD COLUMN last_used_at TEXT",
+    );
+    ensure_column_exists(
+        conn,
+        "fastflow_project_rules",
+        "source_task_id",
+        "ALTER TABLE fastflow_project_rules ADD COLUMN source_task_id TEXT",
+    );
+    ensure_column_exists(
+        conn,
+        "fastflow_project_rules",
+        "status",
+        "ALTER TABLE fastflow_project_rules ADD COLUMN status TEXT NOT NULL DEFAULT 'active'",
+    );
+    ensure_column_exists(
+        conn,
+        "fastflow_project_rules",
+        "version",
+        "ALTER TABLE fastflow_project_rules ADD COLUMN version INTEGER NOT NULL DEFAULT 1",
+    );
+
+    // Non-fatal index creation (guard against dirty/custom schemas without aborting startup)
+    for idx_sql in [
+        "CREATE INDEX IF NOT EXISTS idx_fastflow_task_events_task_seq ON fastflow_task_events (task_id, seq DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_fastflow_task_events_project_seq ON fastflow_task_events (project_id, seq ASC)",
+        "CREATE INDEX IF NOT EXISTS idx_fastflow_task_leases_project_expires ON fastflow_task_leases (project_id, expires_at)",
+        "CREATE INDEX IF NOT EXISTS idx_fastflow_agent_tokens_agent ON fastflow_agent_tokens (agent_id)",
+        "CREATE INDEX IF NOT EXISTS idx_fastflow_project_rules_project ON fastflow_project_rules (project_id, status)",
+    ] {
+        if let Err(err) = conn.execute(idx_sql, []) {
+            eprintln!("[fastflow] non-fatal index migration warning: {err}");
+        }
+    }
+
+    Ok(())
 }
 
 // Pure-Rust SHA-256 (FIPS 180-4) — zero external crate dependencies.
@@ -2185,21 +2302,25 @@ fn handle_tcp_connection(
     }
 }
 
+pub fn bind_loopback_listener_range(start_port: u16, end_port: u16) -> Result<TcpListener, String> {
+    if start_port <= end_port {
+        for port in start_port..=end_port {
+            if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+                return Ok(listener);
+            }
+        }
+    }
+    TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())
+}
+
 pub fn start_loopback_server<F>(db_path: PathBuf, app_data_dir: PathBuf, on_mutated: F) -> Result<AgentServerInfo, String>
 where
     F: Fn(AgentMutatedEvent) + Send + Sync + 'static,
 {
-    let mut listener_opt: Option<TcpListener> = None;
-    for port in 18787u16..=18799u16 {
-        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
-            listener_opt = Some(listener);
-            break;
-        }
+    if db_path.as_os_str().is_empty() {
+        return Err("loopback server skipped for in-memory database".to_string());
     }
-    let listener = match listener_opt {
-        Some(l) => l,
-        None => TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?,
-    };
+    let listener = bind_loopback_listener_range(18787, 18799)?;
     let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
     let port = local_addr.port();
     let bind_addr = format!("127.0.0.1:{port}");
@@ -2222,7 +2343,9 @@ where
             let db_clone = db_for_server.clone();
             let cb_clone = callback.clone();
             thread::spawn(move || {
-                handle_tcp_connection(stream, &db_clone, &cb_clone);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle_tcp_connection(stream, &db_clone, &cb_clone);
+                }));
             });
         }
     });
@@ -2231,10 +2354,12 @@ where
     let db_for_reaper = db_path;
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(60));
-        if let Ok(conn) = Connection::open(&db_for_reaper) {
-            let _ = conn.execute_batch("PRAGMA busy_timeout = 5000;");
-            let _ = reap_expired_leases_in_db(&conn, &format_iso_utc(now_unix_secs()));
-        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Ok(conn) = Connection::open(&db_for_reaper) {
+                let _ = conn.execute_batch("PRAGMA busy_timeout = 5000;");
+                let _ = reap_expired_leases_in_db(&conn, &format_iso_utc(now_unix_secs()));
+            }
+        }));
     });
 
     Ok(AgentServerInfo {

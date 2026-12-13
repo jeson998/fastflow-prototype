@@ -6,18 +6,23 @@ use agent_server::{
     create_agent_token_in_db, list_agent_tokens_in_db, revoke_agent_token_in_db, start_loopback_server,
     AgentServerInfo, AgentTokenInfo, CreatedAgentToken,
 };
-use rusqlite::{params, params_from_iter, types::{Value as SqlValue, ValueRef}, Connection, OptionalExtension};
+use rusqlite::{
+    params, params_from_iter,
+    types::{Value as SqlValue, ValueRef},
+    Connection, DatabaseName, OptionalExtension,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    fs,
+    fs::{self, OpenOptions},
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, OnceLock,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{
     menu::{Menu, MenuItem},
@@ -26,11 +31,195 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
+const APP_IDENTIFIER: &str = "com.fastflow.desktop";
 const WORKSPACE_DEFAULT_SIZE: (f64, f64) = (940.0, 640.0);
 const KANBAN_DEFAULT_SIZE: (f64, f64) = (1180.0, 680.0);
 // Dock window is 84px wide wrapping the centered 52px rounded capsule (16px transparent shadow buffer on each side).
 // Pulling the panel 8px closer to the Dock window outer edge produces an exact 8px optical gap.
 const DOCK_OPTICAL_OVERLAP_PX: f64 = -8.0;
+
+static ACTIVE_LOG_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn set_active_log_dir(dir: PathBuf) {
+    let slot = ACTIVE_LOG_DIR.get_or_init(|| Mutex::new(None));
+    *lock_unpoisoned(slot) = Some(dir);
+}
+
+fn log_candidate_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(slot) = ACTIVE_LOG_DIR.get() {
+        if let Some(dir) = lock_unpoisoned(slot).clone() {
+            dirs.push(dir);
+        }
+    }
+    if let Some(custom) = std::env::var_os("FASTFLOW_DATA_DIR") {
+        let p = PathBuf::from(custom);
+        if !p.as_os_str().is_empty() {
+            dirs.push(p);
+        }
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join(APP_IDENTIFIER));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(&local).join("FastFlowData"));
+        dirs.push(PathBuf::from(local).join(APP_IDENTIFIER));
+    }
+    dirs.push(std::env::temp_dir().join(APP_IDENTIFIER));
+    dirs.push(std::env::temp_dir());
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.join("fastflow-data"));
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    dirs
+}
+
+fn append_log_file(file_name: &str, message: &str) {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let line = format!("[unix={secs} pid={}] {message}\n", std::process::id());
+    for dir in log_candidate_dirs() {
+        if fs::create_dir_all(&dir).is_ok() {
+            if let Ok(mut file) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join(file_name))
+            {
+                let _ = file.write_all(line.as_bytes());
+                return;
+            }
+        }
+    }
+}
+
+fn log_startup_diagnostic(message: &str) {
+    eprintln!("[fastflow-startup] {message}");
+    append_log_file("fastflow-startup.log", message);
+}
+
+fn write_crash_log(message: &str) {
+    eprintln!("[fastflow-crash] {message}");
+    append_log_file("fastflow-crash.log", message);
+}
+
+fn install_crash_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread_name = thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_string();
+        let location = info
+            .location()
+            .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        let bt = std::backtrace::Backtrace::force_capture();
+        write_crash_log(&format!(
+            "PANIC on thread '{thread_name}' at {location}: {payload}\n{bt}"
+        ));
+        prev(info);
+    }));
+}
+
+#[cfg(target_os = "windows")]
+struct SingleInstanceGuard(isize);
+
+#[cfg(target_os = "windows")]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CloseHandle(h_object: isize) -> i32;
+        }
+        if self.0 != 0 {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn try_acquire_single_instance_or_focus_existing() -> Option<SingleInstanceGuard> {
+    use std::os::windows::ffi::OsStrExt;
+
+    // Allow isolated test instances (custom data dir or explicit flag) to run side-by-side
+    if std::env::var_os("FASTFLOW_DATA_DIR").is_some()
+        || std::env::var_os("FASTFLOW_ALLOW_MULTI_INSTANCE").is_some()
+    {
+        return Some(SingleInstanceGuard(0));
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(
+            lp_mutex_attributes: *const std::ffi::c_void,
+            b_initial_owner: i32,
+            lp_name: *const u16,
+        ) -> isize;
+        fn GetLastError() -> u32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> isize;
+        fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+    }
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+
+    let mutex_name: Vec<u16> = std::ffi::OsStr::new("Local\\FastFlowDesktopSingleInstanceMutex")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr());
+        if handle == 0 {
+            // Do not crash if mutex API fails in restricted environments
+            return Some(SingleInstanceGuard(0));
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let title: Vec<u16> = std::ffi::OsStr::new("快流 FastFlow")
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
+            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+            if hwnd != 0 {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+            let _ = CloseHandle(handle);
+            return None;
+        }
+        Some(SingleInstanceGuard(handle))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+struct SingleInstanceGuard;
+
+#[cfg(not(target_os = "windows"))]
+fn try_acquire_single_instance_or_focus_existing() -> Option<SingleInstanceGuard> {
+    Some(SingleInstanceGuard)
+}
 
 struct AppState {
     #[allow(dead_code)]
@@ -127,27 +316,34 @@ impl ShellState {
 
     fn snapshot(&self) -> PanelStatePayload {
         PanelStatePayload {
-            view: self.view.lock().unwrap().clone(),
-            theme: self.theme.lock().unwrap().clone(),
+            view: lock_unpoisoned(&self.view).clone(),
+            theme: lock_unpoisoned(&self.theme).clone(),
             panel_visible: self.panel_visible.load(Ordering::SeqCst),
             pinned: self.pinned.load(Ordering::SeqCst),
             auto_hide_on_blur: self.auto_hide_on_blur.load(Ordering::SeqCst),
             sync_connected: self.sync_connected.load(Ordering::SeqCst),
-            sync_state: self.sync_state.lock().unwrap().clone(),
+            sync_state: lock_unpoisoned(&self.sync_state).clone(),
             pending_ledger_count: self.pending_ledger_count.load(Ordering::SeqCst),
             pending_board_count: self.pending_board_count.load(Ordering::SeqCst),
         }
     }
 }
 
-fn open_database(path: &Path) -> Result<Connection, String> {
-    let connection = Connection::open(path).map_err(|error| error.to_string())?;
+fn init_schema_on_connection(connection: &Connection, enable_wal: bool) -> Result<(), String> {
+    let _ = connection.execute_batch("PRAGMA busy_timeout = 5000;");
+    if enable_wal {
+        if let Err(wal_err) = connection.execute_batch("PRAGMA journal_mode = WAL;") {
+            log_startup_diagnostic(&format!(
+                "PRAGMA journal_mode=WAL failed ({wal_err}); falling back to DELETE journal mode"
+            ));
+            let _ = connection.execute_batch("PRAGMA journal_mode = DELETE;");
+        }
+    }
+    let _ = connection.execute_batch("PRAGMA foreign_keys = ON;");
+
     connection
         .execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;
-             CREATE TABLE IF NOT EXISTS workspace_state (
+            "CREATE TABLE IF NOT EXISTS workspace_state (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  payload TEXT NOT NULL,
                  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -165,8 +361,6 @@ fn open_database(path: &Path) -> Result<Connection, String> {
                  status TEXT NOT NULL DEFAULT 'pending',
                  occurred_at TEXT NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS idx_fastflow_outbox_status_occurred
-                 ON fastflow_outbox (status, occurred_at);
              CREATE TABLE IF NOT EXISTS fastflow_meta (
                  id TEXT PRIMARY KEY,
                  payload TEXT NOT NULL,
@@ -182,13 +376,203 @@ fn open_database(path: &Path) -> Result<Connection, String> {
                  local_path TEXT,
                  remote_url TEXT,
                  created_at TEXT NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS idx_fastflow_receipts_sha256
-                 ON fastflow_receipts (sha256);",
+             );",
         )
         .map_err(|error| error.to_string())?;
-    agent_server::ensure_v030_tables(&connection)?;
+
+    for idx_sql in [
+        "CREATE INDEX IF NOT EXISTS idx_fastflow_outbox_status_occurred ON fastflow_outbox (status, occurred_at)",
+        "CREATE INDEX IF NOT EXISTS idx_fastflow_receipts_sha256 ON fastflow_receipts (sha256)",
+    ] {
+        if let Err(err) = connection.execute(idx_sql, []) {
+            log_startup_diagnostic(&format!("non-fatal core index warning: {err}"));
+        }
+    }
+
+    agent_server::ensure_v030_tables(connection)?;
+    Ok(())
+}
+
+fn open_database(path: &Path) -> Result<Connection, String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("create_dir_all failed: {error}"))?;
+    }
+    let connection = Connection::open(path).map_err(|error| error.to_string())?;
+    if connection.is_readonly(DatabaseName::Main).unwrap_or(false) {
+        return Err(format!(
+            "attempt to write a readonly database: {}",
+            path.display()
+        ));
+    }
+    init_schema_on_connection(&connection, true)?;
     Ok(connection)
+}
+
+fn clear_readonly_flag(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+}
+
+fn migrate_primary_files_to_fallback(primary_dir: &Path, fallback_dir: &Path) {
+    let target_db = fallback_dir.join("fastflow.sqlite3");
+    if target_db.exists() {
+        return;
+    }
+    let source_db = primary_dir.join("fastflow.sqlite3");
+    if !source_db.exists() {
+        return;
+    }
+    if fs::create_dir_all(fallback_dir).is_err() {
+        return;
+    }
+    for name in [
+        "fastflow.sqlite3",
+        "fastflow.sqlite3-wal",
+        "fastflow.sqlite3-shm",
+        "dock-window.json",
+    ] {
+        let src = primary_dir.join(name);
+        if src.exists() {
+            let dst = fallback_dir.join(name);
+            if let Ok(bytes) = fs::copy(&src, &dst) {
+                clear_readonly_flag(&dst);
+                log_startup_diagnostic(&format!(
+                    "migrated {name} ({bytes} bytes) from {} to {}",
+                    primary_dir.display(),
+                    fallback_dir.display()
+                ));
+            }
+        }
+    }
+}
+
+fn open_database_with_fallback(candidates: &[PathBuf]) -> (PathBuf, PathBuf, Connection) {
+    let mut errors: Vec<String> = Vec::new();
+    let primary_seed_dir = candidates
+        .iter()
+        .find(|dir| dir.join("fastflow.sqlite3").exists())
+        .cloned();
+
+    for (idx, dir) in candidates.iter().enumerate() {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        if idx > 0 {
+            if let Some(ref seed_dir) = primary_seed_dir {
+                if seed_dir != dir {
+                    migrate_primary_files_to_fallback(seed_dir, dir);
+                }
+            }
+        }
+        let db_path = dir.join("fastflow.sqlite3");
+        match open_database(&db_path) {
+            Ok(conn) => {
+                if idx > 0 {
+                    log_startup_diagnostic(&format!(
+                        "using fallback writable data dir: {} (prior errors: {})",
+                        dir.display(),
+                        errors.join(" | ")
+                    ));
+                }
+                return (dir.clone(), db_path, conn);
+            }
+            Err(err) => {
+                let msg = format!("{} -> {err}", db_path.display());
+                log_startup_diagnostic(&format!("database open attempt failed: {msg}"));
+                errors.push(msg);
+            }
+        }
+    }
+
+    log_startup_diagnostic(&format!(
+        "all disk database paths failed ({}); starting with in-memory fallback SQLite",
+        errors.join(" | ")
+    ));
+    let conn = Connection::open_in_memory().unwrap_or_else(|_| {
+        // open_in_memory only fails on OOM; still log if it ever happens
+        write_crash_log("fatal: unable to open in-memory SQLite");
+        std::process::exit(1);
+    });
+    let _ = init_schema_on_connection(&conn, false);
+    let fallback_dir = candidates
+        .first()
+        .cloned()
+        .unwrap_or_else(std::env::temp_dir);
+    (fallback_dir, PathBuf::new(), conn)
+}
+
+fn push_unique_abs_dir(list: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if candidate.as_os_str().is_empty() || !candidate.is_absolute() {
+        return;
+    }
+    if !list.iter().any(|existing| existing == &candidate) {
+        list.push(candidate);
+    }
+}
+
+fn collect_data_dir_candidates(app: &tauri::App) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    // 1. Explicit override via FASTFLOW_DATA_DIR (for isolated testing / portable power users)
+    if let Some(custom) = std::env::var_os("FASTFLOW_DATA_DIR") {
+        let path = PathBuf::from(custom);
+        if path.is_absolute() {
+            push_unique_abs_dir(&mut candidates, path);
+        }
+    }
+
+    let tauri_app_data = app.path().app_data_dir().ok();
+
+    // 2. Respect explicit APPDATA env redirection (e.g., Windows test harnesses or custom profiles)
+    //    When APPDATA is standard, this equals tauri_app_data and is deduplicated cleanly.
+    if let Some(appdata_env) = std::env::var_os("APPDATA") {
+        let env_dir = PathBuf::from(appdata_env).join(APP_IDENTIFIER);
+        let differs_from_known_folder = tauri_app_data
+            .as_ref()
+            .is_some_and(|known| known != &env_dir);
+        if differs_from_known_folder && env_dir.is_absolute() {
+            push_unique_abs_dir(&mut candidates, env_dir);
+        }
+    }
+
+    // 3. Standard Tauri app_data_dir (%APPDATA%\com.fastflow.desktop)
+    if let Some(dir) = tauri_app_data {
+        push_unique_abs_dir(&mut candidates, dir);
+    }
+
+    // 4. LocalAppData fallbacks (%LOCALAPPDATA%\FastFlowData & %LOCALAPPDATA%\com.fastflow.desktop\FastFlowData)
+    if let Some(local_env) = std::env::var_os("LOCALAPPDATA") {
+        let local_root = PathBuf::from(local_env);
+        push_unique_abs_dir(&mut candidates, local_root.join("FastFlowData"));
+        push_unique_abs_dir(
+            &mut candidates,
+            local_root.join(APP_IDENTIFIER).join("FastFlowData"),
+        );
+    }
+    if let Ok(local_app_data) = app.path().app_local_data_dir() {
+        push_unique_abs_dir(&mut candidates, local_app_data.join("FastFlowData"));
+        if let Some(parent) = local_app_data.parent() {
+            push_unique_abs_dir(&mut candidates, parent.join("FastFlowData"));
+        }
+    }
+
+    // 5. Temp directory fallback (%TEMP%\com.fastflow.desktop)
+    push_unique_abs_dir(&mut candidates, std::env::temp_dir().join(APP_IDENTIFIER));
+
+    // 6. Portable exe-adjacent fallback (for HIPS/sandbox environments restricting %USERPROFILE%;
+    //    safely skipped if exe lives inside read-only Program Files)
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            push_unique_abs_dir(&mut candidates, exe_dir.join("fastflow-data"));
+        }
+    }
+
+    candidates
 }
 
 fn json_to_sql_value(value: serde_json::Value) -> SqlValue {
@@ -469,10 +853,7 @@ fn main_is_effectively_focused(shell: &ShellState, main_win: Option<&WebviewWind
         return true;
     }
     // When clicking a Dock button while main was active, Windows briefly transfers focus from main to dock.
-    let blurred_recently = shell
-        .main_last_blur
-        .lock()
-        .unwrap()
+    let blurred_recently = lock_unpoisoned(&shell.main_last_blur)
         .is_some_and(|at| at.elapsed() <= Duration::from_millis(420));
     blurred_recently && shell.dock_focused.load(Ordering::SeqCst)
 }
@@ -578,7 +959,7 @@ fn position_workspace(
 }
 
 fn current_target_logical_size(shell: &ShellState, group: &str) -> (f64, f64) {
-    let sizes = shell.group_sizes.lock().unwrap();
+    let sizes = lock_unpoisoned(&shell.group_sizes);
     sizes.get(group).copied().unwrap_or(if group == "kanban" {
         KANBAN_DEFAULT_SIZE
     } else {
@@ -594,7 +975,7 @@ fn apply_size_group_inner(app: &AppHandle, group: &str, force: bool) -> Result<(
     };
     let shell = app.state::<ShellState>();
     {
-        let mut current = shell.size_group.lock().unwrap();
+        let mut current = lock_unpoisoned(&shell.size_group);
         if !force && current.as_str() == normalized {
             return Ok(());
         }
@@ -648,7 +1029,7 @@ fn show_main_panel(app: &AppHandle) {
     arm_summon_guard(&shell, 420);
 
     let dock_win = app.get_webview_window("dock");
-    let group = shell.size_group.lock().unwrap().clone();
+    let group = lock_unpoisoned(&shell.size_group).clone();
     let (target_w, target_h) = current_target_logical_size(&shell, &group);
     let scale = target_monitor_for(&main_win, dock_win.as_ref())
         .map(|m| m.scale_factor())
@@ -715,7 +1096,7 @@ fn reset_window_positions(app: &AppHandle) {
         let _ = dock.show();
         shell.dock_visible.store(true, Ordering::SeqCst);
     }
-    let group = shell.size_group.lock().unwrap().clone();
+    let group = lock_unpoisoned(&shell.size_group).clone();
     let _ = apply_size_group_inner(app, &group, true);
     show_main_panel(app);
 }
@@ -743,7 +1124,7 @@ fn dock_select_view(app: AppHandle, view: String) -> Result<(), String> {
     let normalized_view = if view == "kanban" { "board".to_string() } else { view };
     let shell = app.state::<ShellState>();
     arm_summon_guard(&shell, 420);
-    let current_view = shell.view.lock().unwrap().clone();
+    let current_view = lock_unpoisoned(&shell.view).clone();
     let main_win = app.get_webview_window("main");
     let visible = shell.panel_visible.load(Ordering::SeqCst)
         && main_win
@@ -760,7 +1141,7 @@ fn dock_select_view(app: AppHandle, view: String) -> Result<(), String> {
         return Ok(());
     }
 
-    *shell.view.lock().unwrap() = normalized_view.clone();
+    *lock_unpoisoned(&shell.view) = normalized_view.clone();
     let target_group = if normalized_view == "board" {
         "kanban"
     } else {
@@ -911,7 +1292,7 @@ fn dock_toggle_theme(app: AppHandle, current_resolved: Option<String>) -> Result
     let shell = app.state::<ShellState>();
     arm_summon_guard(&shell, 320);
     let next_theme = {
-        let mut guard = shell.theme.lock().unwrap();
+        let mut guard = lock_unpoisoned(&shell.theme);
         let active = current_resolved.as_deref().unwrap_or(guard.as_str());
         let next = if active == "dark" {
             "light".to_string()
@@ -978,14 +1359,14 @@ fn panel_sync_state(
     pending_board_count: Option<usize>,
 ) -> Result<(), String> {
     let shell = app.state::<ShellState>();
-    *shell.view.lock().unwrap() = view;
-    *shell.theme.lock().unwrap() = theme;
+    *lock_unpoisoned(&shell.view) = view;
+    *lock_unpoisoned(&shell.theme) = theme;
     shell.pinned.store(pinned, Ordering::SeqCst);
     if let Some(connected) = sync_connected {
         shell.sync_connected.store(connected, Ordering::SeqCst);
     }
     if let Some(state_name) = sync_state {
-        *shell.sync_state.lock().unwrap() = state_name;
+        *lock_unpoisoned(&shell.sync_state) = state_name;
     }
     if let Some(count) = pending_ledger_count {
         shell.pending_ledger_count.store(count, Ordering::SeqCst);
@@ -1067,11 +1448,10 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let quit_item = MenuItem::with_id(app, "quit", "退出快流", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&capture_item, &show_item, &hide_item, &dock_item, &reset_item, &quit_item])?;
 
-    TrayIconBuilder::with_id("fastflow-tray")
-        .icon(app.default_window_icon().expect("default window icon").clone())
+    let mut builder = TrayIconBuilder::with_id("fastflow-tray")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("快流 FastFlow v0.3.0 · 人机协同研发控制台")
+        .tooltip("快流 FastFlow v0.3.2 · 人机协同研发控制台")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show_capture" => show_capture_window(app),
             "show_panel" => show_main_panel(app),
@@ -1090,30 +1470,59 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             {
                 toggle_main_panel(tray.app_handle());
             }
-        })
-        .build(app)?;
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
     Ok(())
 }
 
+fn center_workspace_on_primary_monitor(workspace: &WebviewWindow, target_phys: (u32, u32), shell: &ShellState) {
+    let monitor = workspace
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| workspace.current_monitor().ok().flatten());
+    if let Some(monitor) = monitor {
+        let area = monitor.work_area();
+        let x = area.position.x + ((area.size.width as i32 - target_phys.0 as i32) / 2).max(0);
+        let y = area.position.y + ((area.size.height as i32 - target_phys.1 as i32) / 2).max(0);
+        mark_programmatic_move(shell);
+        let _ = workspace.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
 fn main() {
+    install_crash_hook();
+
+    let _single_instance = match try_acquire_single_instance_or_focus_existing() {
+        Some(guard) => guard,
+        None => return,
+    };
+
     let shell = ShellState::new();
-    tauri::Builder::default()
+    let run_result = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .manage(shell)
         .setup(|app| {
-            let app_data_dir = app.path().app_data_dir()?;
-            fs::create_dir_all(&app_data_dir)?;
-            let database_path = app_data_dir.join("fastflow.sqlite3");
-            let db = open_database(&database_path).map_err(std::io::Error::other)?;
+            let candidates = collect_data_dir_candidates(app);
+            let (app_data_dir, database_path, db) = open_database_with_fallback(&candidates);
+            set_active_log_dir(app_data_dir.clone());
+
             let emit_handle = app.handle().clone();
             let agent_info = start_loopback_server(database_path.clone(), app_data_dir.clone(), move |event| {
                 let _ = emit_handle.emit("fastflow://agent-mutated", event);
             })
-            .unwrap_or_else(|_| AgentServerInfo {
-                port: 0,
-                bind_addr: String::new(),
-                base_url: String::new(),
-                running: false,
+            .unwrap_or_else(|err| {
+                log_startup_diagnostic(&format!("loopback server unavailable: {err}"));
+                AgentServerInfo {
+                    port: 0,
+                    bind_addr: String::new(),
+                    base_url: String::new(),
+                    running: false,
+                }
             });
             app.manage(agent_info);
             app.manage(AppState {
@@ -1125,6 +1534,7 @@ fn main() {
             if let Some(dock) = app.get_webview_window("dock") {
                 disable_window_rounding(&dock);
                 restore_dock_position(&dock, &app_data_dir);
+                let _ = dock.show();
                 let handle = app.handle().clone();
                 let dir = app_data_dir.clone();
                 let saving = Arc::new(AtomicBool::new(false));
@@ -1157,21 +1567,27 @@ fn main() {
                 });
             }
 
-            // Show both Dock and Main Panel on startup so the user immediately sees the native app
+            // Show both Dock and Main Panel on startup and clamp coordinates inside the visible monitor work area
             if let Some(workspace) = app.get_webview_window("main") {
                 disable_window_rounding(&workspace);
                 let shell_state = app.state::<ShellState>();
-                if let Some(dock) = app.get_webview_window("dock") {
-                    let scale = target_monitor_for(&workspace, Some(&dock))
-                        .map(|m| m.scale_factor())
-                        .unwrap_or(1.0);
-                    let target_phys = (
-                        (WORKSPACE_DEFAULT_SIZE.0 * scale).round() as u32,
-                        (WORKSPACE_DEFAULT_SIZE.1 * scale).round() as u32,
-                    );
-                    let _ = position_workspace(&workspace, &dock, target_phys, &shell_state);
+                let dock_opt = app.get_webview_window("dock");
+                let scale = target_monitor_for(&workspace, dock_opt.as_ref())
+                    .map(|m| m.scale_factor())
+                    .unwrap_or_else(|| workspace.scale_factor().unwrap_or(1.0));
+                let target_phys = (
+                    (WORKSPACE_DEFAULT_SIZE.0 * scale).round() as u32,
+                    (WORKSPACE_DEFAULT_SIZE.1 * scale).round() as u32,
+                );
+                let positioned_beside_dock = dock_opt
+                    .as_ref()
+                    .is_some_and(|dock| position_workspace(&workspace, dock, target_phys, &shell_state).is_ok());
+                if !positioned_beside_dock {
+                    center_workspace_on_primary_monitor(&workspace, target_phys, &shell_state);
                 }
+                clamp_workspace_to_monitor(&workspace, target_phys, &shell_state);
                 arm_summon_guard(&shell_state, 900);
+                let _ = workspace.unminimize();
                 let _ = workspace.show();
                 let _ = workspace.set_focus();
 
@@ -1190,7 +1606,7 @@ fn main() {
                     }
                     WindowEvent::Focused(false) => {
                         main_focused.store(false, Ordering::SeqCst);
-                        *main_last_blur.lock().unwrap() = Some(Instant::now());
+                        *lock_unpoisoned(&main_last_blur) = Some(Instant::now());
                         let handle = handle.clone();
                         let guard = guard.clone();
                         let blur_lock = blur_lock.clone();
@@ -1259,8 +1675,8 @@ fn main() {
                             let h = (physical.height as f64 / scale).round();
                             if w >= 720.0 && h >= 500.0 {
                                 let shell = handle.state::<ShellState>();
-                                let group = shell.size_group.lock().unwrap().clone();
-                                shell.group_sizes.lock().unwrap().insert(group, (w, h));
+                                let group = lock_unpoisoned(&shell.size_group).clone();
+                                lock_unpoisoned(&shell.group_sizes).insert(group, (w, h));
                             }
                         }
                     }
@@ -1307,21 +1723,39 @@ fn main() {
                 });
             }
 
-            app.handle()
-                .plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
-            for shortcut in ["CommandOrControl+Shift+Space", "CommandOrControl+Alt+Space"] {
-                match app.global_shortcut().on_shortcut(shortcut, move |app, _shortcut, event| {
-                    if event.state != ShortcutState::Pressed {
-                        return;
+            // Global shortcut registration is strictly non-fatal: RegisterHotKey conflicts must NEVER crash startup
+            if let Err(err) = app
+                .handle()
+                .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+            {
+                log_startup_diagnostic(&format!("global shortcut plugin init skipped: {err}"));
+            } else {
+                let mut registered = false;
+                for shortcut in ["CommandOrControl+Shift+Space", "CommandOrControl+Alt+Space"] {
+                    match app.global_shortcut().on_shortcut(shortcut, move |app, _shortcut, event| {
+                        if event.state != ShortcutState::Pressed {
+                            return;
+                        }
+                        toggle_capture_window(app);
+                    }) {
+                        Ok(()) => {
+                            registered = true;
+                            break;
+                        }
+                        Err(error) => {
+                            log_startup_diagnostic(&format!("global shortcut {shortcut} unavailable: {error}"));
+                        }
                     }
-                    toggle_capture_window(app);
-                }) {
-                    Ok(()) => break,
-                    Err(error) => eprintln!("global shortcut {shortcut} unavailable: {error}"),
+                }
+                if !registered {
+                    log_startup_diagnostic("no global capture shortcut could be registered; continuing without hotkey");
                 }
             }
 
-            setup_tray(app)?;
+            // Tray setup is strictly non-fatal: shell/explorer restart must NEVER crash startup
+            if let Err(err) = setup_tray(app) {
+                log_startup_diagnostic(&format!("system tray setup skipped: {err}"));
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1355,8 +1789,11 @@ fn main() {
             agent_token_list,
             agent_token_revoke
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running FastFlow");
+        .run(tauri::generate_context!());
+
+    if let Err(err) = run_result {
+        write_crash_log(&format!("error while running FastFlow: {err}"));
+    }
 }
 
 #[cfg(test)]
@@ -1832,5 +2269,166 @@ mod tests {
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
         let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
+
+    #[test]
+    fn upgrades_v020_legacy_schema_and_handles_partial_v030_tables_idempotently() {
+        let path = temp_db_path("v020-upgrade");
+        // Seed a pure v0.2.0 schema with WAL enabled + legacy entities + partial older v0.3.0 lease table
+        {
+            let conn = Connection::open(&path).expect("create legacy v0.2.0 db");
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE workspace_state (
+                     id INTEGER PRIMARY KEY CHECK (id = 1),
+                     payload TEXT NOT NULL,
+                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 );
+                 CREATE TABLE fastflow_entities (
+                     entity_type TEXT NOT NULL,
+                     id TEXT NOT NULL,
+                     payload TEXT NOT NULL,
+                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                     PRIMARY KEY (entity_type, id)
+                 );
+                 CREATE TABLE fastflow_outbox (
+                     id TEXT PRIMARY KEY,
+                     payload TEXT NOT NULL,
+                     status TEXT NOT NULL DEFAULT 'pending',
+                     occurred_at TEXT NOT NULL
+                 );
+                 CREATE TABLE fastflow_meta (
+                     id TEXT PRIMARY KEY,
+                     payload TEXT NOT NULL,
+                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 );
+                 CREATE TABLE fastflow_receipts (
+                     id TEXT PRIMARY KEY,
+                     bill_id TEXT,
+                     sha256 TEXT NOT NULL,
+                     mime TEXT NOT NULL,
+                     size_bytes INTEGER NOT NULL,
+                     thumb_data_url TEXT NOT NULL,
+                     local_path TEXT,
+                     remote_url TEXT,
+                     created_at TEXT NOT NULL
+                 );
+                 CREATE TABLE fastflow_task_leases (
+                     task_id TEXT PRIMARY KEY,
+                     project_id TEXT,
+                     holder_id TEXT NOT NULL,
+                     lease_token TEXT NOT NULL UNIQUE,
+                     claimed_at TEXT NOT NULL,
+                     last_heartbeat_at TEXT NOT NULL,
+                     expires_at TEXT NOT NULL
+                 );
+                 INSERT INTO workspace_state (id, payload) VALUES (1, '{\"version\":\"0.2.0\"}');
+                 INSERT INTO fastflow_entities (entity_type, id, payload) VALUES ('task', 'legacy-1', '{\"id\":\"legacy-1\",\"title\":\"存量v0.2.0任务\"}');",
+            )
+            .expect("seed v0.2.0 db");
+        }
+
+        // Open twice to verify upgrade + complete idempotency (no duplicate-column errors)
+        for _ in 0..2 {
+            let conn = open_database(&path).expect("upgrade legacy db without panic");
+            let title: String = conn
+                .query_row(
+                    "SELECT payload FROM fastflow_entities WHERE entity_type = 'task' AND id = 'legacy-1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("legacy task preserved");
+            assert!(title.contains("存量v0.2.0任务"));
+
+            // Verify missing v0.3.x columns were added idempotently to fastflow_task_leases
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(fastflow_task_leases)")
+                .expect("table_info");
+            let cols: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .expect("read cols")
+                .filter_map(|r| r.ok())
+                .collect();
+            assert!(cols.iter().any(|c| c == "assigned_model_id"));
+            assert!(cols.iter().any(|c| c == "escalated_from_model_id"));
+            assert!(cols.iter().any(|c| c == "state"));
+
+            // Verify token creation works on upgraded DB
+            let tok = create_agent_token_in_db(&conn, "ag-mig", "迁移校验", None).expect("token on upgraded db");
+            assert!(tok.token.starts_with("ff_ag_"));
+        }
+
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
+
+    #[test]
+    fn falls_back_to_writable_directory_and_migrates_data_when_primary_is_readonly() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = test_tmp_root().join(format!("readonly-fallback-{nanos}"));
+        let primary_dir = root.join("primary");
+        let fallback_dir = root.join("fallback");
+        fs::create_dir_all(&primary_dir).unwrap();
+
+        let primary_db = primary_dir.join("fastflow.sqlite3");
+        {
+            let conn = Connection::open(&primary_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE fastflow_entities (
+                     entity_type TEXT NOT NULL,
+                     id TEXT NOT NULL,
+                     payload TEXT NOT NULL,
+                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                     PRIMARY KEY (entity_type, id)
+                 );
+                 INSERT INTO fastflow_entities (entity_type, id, payload)
+                 VALUES ('task', 'ro-1', '{\"id\":\"ro-1\",\"title\":\"只读库无损迁移\"}');",
+            )
+            .unwrap();
+        }
+        // Mark primary SQLite file read-only to trigger SQLITE_READONLY fallback
+        let mut perms = fs::metadata(&primary_db).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&primary_db, perms).unwrap();
+
+        assert!(open_database(&primary_db).is_err());
+
+        let (resolved_dir, resolved_db, conn) =
+            open_database_with_fallback(&[primary_dir.clone(), fallback_dir.clone()]);
+        assert_eq!(resolved_dir, fallback_dir);
+        assert_eq!(resolved_db, fallback_dir.join("fastflow.sqlite3"));
+        assert!(!conn.is_readonly(DatabaseName::Main).unwrap_or(true));
+
+        let migrated: String = conn
+            .query_row(
+                "SELECT payload FROM fastflow_entities WHERE entity_type = 'task' AND id = 'ro-1'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("migrated legacy row must be preserved");
+        assert!(migrated.contains("只读库无损迁移"));
+
+        drop(conn);
+        clear_readonly_flag(&primary_db);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn loopback_server_falls_back_when_preferred_port_is_occupied() {
+        // Occupy a fresh local port and verify bind_loopback_listener_range falls back without panicking
+        let blocker1 = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind blocker1");
+        let p1 = blocker1.local_addr().unwrap().port();
+        // Single-port range that is occupied -> must fall back to dynamic ephemeral port (127.0.0.1:0)
+        let listener = agent_server::bind_loopback_listener_range(p1, p1)
+            .expect("must fall back to dynamic port when preferred range is occupied");
+        let bound_port = listener.local_addr().unwrap().port();
+        assert_ne!(bound_port, 0);
+        assert_ne!(bound_port, p1);
+        drop(listener);
+        drop(blocker1);
     }
 }
