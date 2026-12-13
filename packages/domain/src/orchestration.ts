@@ -98,6 +98,18 @@ export const PROMPT_TEMPLATE_VARIABLES: readonly PromptTemplateVariableSpec[] = 
     label: "在线 Agent 列表",
     example: "全栈Agent(core_build), 前端Agent(ui_craft)",
   },
+  {
+    key: "clarification_history",
+    token: "{{clarification_history}}",
+    label: "多轮问答与检查点历史",
+    example: "[第1轮 · 探路阶段] 全栈Agent提问: 是否兼容旧表? -> 人类拍板回复: 是，平滑升级",
+  },
+  {
+    key: "rejection_history",
+    token: "{{rejection_history}}",
+    label: "历史交付与打回批注",
+    example: "[第1版交付] 完成初版实现 -> 人类打回: 补齐 940x640 视口 E2E 断言",
+  },
   { key: "git_diff", token: "{{git_diff}}", label: "变更 Diff 摘要", example: "4 files changed, +180 -22" },
 ] as const;
 
@@ -170,6 +182,8 @@ export const DEFAULT_ORCHESTRATION_STAGE_CONFIGS: OrchestrationConfigMap = {
       "允许写入范围：{{write_scope}}",
       "上游已完成交付接力：",
       "{{upstream_handoffs}}",
+      "历史多轮问答与检查点：",
+      "{{clarification_history}}",
       "项目规范：{{project_rules}}",
       "项目补充说明：{{project_prompt_addendum}}",
       "",
@@ -208,6 +222,10 @@ export const DEFAULT_ORCHESTRATION_STAGE_CONFIGS: OrchestrationConfigMap = {
       "允许写入范围（严禁越界修改无关文件）：{{write_scope}}",
       "上游任务交付接力单：",
       "{{upstream_handoffs}}",
+      "多轮问答与中途检查点：",
+      "{{clarification_history}}",
+      "历史交付与打回批注：",
+      "{{rejection_history}}",
       "必须严格遵守的项目避坑规范：",
       "{{project_rules}}",
       "项目级附加提示词：{{project_prompt_addendum}}",
@@ -243,6 +261,8 @@ export const DEFAULT_ORCHESTRATION_STAGE_CONFIGS: OrchestrationConfigMap = {
       "项目：{{project_name}} | 仓库：{{repo_path}} | 门禁命令：{{verify_command}}",
       "允许写入范围：{{write_scope}}",
       "上游交付接力：{{upstream_handoffs}}",
+      "多轮问答与检查点：{{clarification_history}}",
+      "历史打回批注：{{rejection_history}}",
       "必须遵守的设计与避坑规范：",
       "{{project_rules}}",
       "项目级视觉补充说明：{{project_prompt_addendum}}",
@@ -277,6 +297,8 @@ export const DEFAULT_ORCHESTRATION_STAGE_CONFIGS: OrchestrationConfigMap = {
       "你是高效精准的敏捷冲刺工程师，负责以最小改动快速闭环轻量任务。",
       "项目：{{project_name}} | 仓库：{{repo_path}} | 门禁命令：{{verify_command}}",
       "写入范围：{{write_scope}}",
+      "多轮问答与检查点：{{clarification_history}}",
+      "历史打回批注：{{rejection_history}}",
       "项目规范：{{project_rules}}",
       "补充说明：{{project_prompt_addendum}}",
       "",
@@ -404,12 +426,23 @@ export function renderStagePrompt(
   }
 
   const hasAddendumPlaceholder = template.includes("{{project_prompt_addendum}}");
-  const rendered = template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => {
+  const hasClarificationPlaceholder = template.includes("{{clarification_history}}");
+  const hasRejectionPlaceholder = template.includes("{{rejection_history}}");
+
+  let rendered = template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => {
     return key in normalizedVars ? (normalizedVars[key] ?? "") : "";
   });
 
   if (trimmedAddendum && !hasAddendumPlaceholder) {
-    return `${rendered.trimEnd()}\n\n[项目补充提示词]\n${trimmedAddendum}`;
+    rendered = `${rendered.trimEnd()}\n\n[项目补充提示词]\n${trimmedAddendum}`;
+  }
+  const trimmedClarification = (normalizedVars.clarification_history ?? "").trim();
+  if (trimmedClarification && !hasClarificationPlaceholder) {
+    rendered = `${rendered.trimEnd()}\n\n[多轮沟通问答与中途检查点]\n${trimmedClarification}`;
+  }
+  const trimmedRejection = (normalizedVars.rejection_history ?? "").trim();
+  if (trimmedRejection && !hasRejectionPlaceholder) {
+    rendered = `${rendered.trimEnd()}\n\n[历史交付与打回批注]\n${trimmedRejection}`;
   }
   return rendered;
 }

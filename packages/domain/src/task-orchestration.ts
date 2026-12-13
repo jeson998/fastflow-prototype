@@ -1,4 +1,13 @@
-import type { Task, TaskExecutionState, TaskId, TaskProgressPulseStage, TaskRecurrence, TaskRiskLevel } from "./task";
+import type {
+  ClarificationRound,
+  Task,
+  TaskCheckpoint,
+  TaskExecutionState,
+  TaskId,
+  TaskProgressPulseStage,
+  TaskRecurrence,
+  TaskRiskLevel,
+} from "./task";
 
 export const PROGRESS_PULSE_STAGES: readonly { stage: TaskProgressPulseStage; label: string }[] = [
   { stage: 1, label: "探路确认" },
@@ -10,6 +19,99 @@ export const PROGRESS_PULSE_STAGES: readonly { stage: TaskProgressPulseStage; la
 
 export function getProgressPulseLabel(stage: TaskProgressPulseStage): string {
   return PROGRESS_PULSE_STAGES.find((item) => item.stage === stage)?.label ?? "编码实现";
+}
+
+export function composeClarificationReply(
+  selectedOption?: string | null,
+  freeText?: string | null,
+  fallback = "已确认，继续执行",
+): string {
+  const opt = selectedOption?.trim() ?? "";
+  const text = freeText?.trim() ?? "";
+  if (opt && text) {
+    if (opt === text) return opt;
+    return `已选「${opt}」；补充说明：${text}`;
+  }
+  return opt || text || fallback;
+}
+
+export function getLatestTaskCheckpoint(
+  task: Pick<Task, "latestCheckpoint" | "clarificationThread" | "workBranch">,
+): TaskCheckpoint | null {
+  if (
+    task.latestCheckpoint &&
+    (task.latestCheckpoint.workBranch ||
+      task.latestCheckpoint.worktreePath ||
+      task.latestCheckpoint.completedSummary ||
+      task.latestCheckpoint.progressStage)
+  ) {
+    return task.latestCheckpoint;
+  }
+  const thread = task.clarificationThread ?? [];
+  for (let i = thread.length - 1; i >= 0; i -= 1) {
+    const cp = thread[i]?.checkpoint;
+    if (cp && (cp.workBranch || cp.worktreePath || cp.completedSummary || cp.progressStage)) {
+      return cp;
+    }
+  }
+  return null;
+}
+
+export function formatClarificationHistory(
+  thread?: readonly ClarificationRound[] | null,
+  latestCheckpoint?: TaskCheckpoint | null,
+): string {
+  const lines: string[] = [];
+  for (const item of thread ?? []) {
+    const phaseLabel = item.phase === "mid_coding" ? "写码中途" : "探路阶段";
+    const cpBits: string[] = [];
+    if (item.checkpoint?.workBranch) cpBits.push(`分支 ${item.checkpoint.workBranch}`);
+    if (item.checkpoint?.progressStage) cpBits.push(`阶段${item.checkpoint.progressStage}`);
+    if (item.checkpoint?.completedSummary) cpBits.push(`已完成: ${item.checkpoint.completedSummary}`);
+    const cpNote = cpBits.length > 0 ? `（检查点：${cpBits.join(" · ")}）` : "";
+    const answerPart = item.humanAnswer
+      ? ` -> 人类拍板回复(${item.humanAnswer.answeredBy}): ${item.humanAnswer.combinedReply}`
+      : " -> [等待人类回复]";
+    lines.push(`[第${item.round}轮 · ${phaseLabel}] ${item.actorName}提问: ${item.question}${cpNote}${answerPart}`);
+  }
+  const cp = latestCheckpoint;
+  if (cp && (cp.workBranch || cp.worktreePath || cp.completedSummary || cp.progressStage)) {
+    const details: string[] = [];
+    if (cp.workBranch) details.push(`分支=${cp.workBranch}`);
+    if (cp.worktreePath) details.push(`工作树=${cp.worktreePath}`);
+    if (cp.progressStage) details.push(`阶段=${cp.progressStage}(${getProgressPulseLabel(cp.progressStage)})`);
+    if (cp.completedSummary) details.push(`已完成=${cp.completedSummary}`);
+    lines.push(`[最新挂起检查点] ${details.join(" | ")}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatRejectionHistory(
+  task: Pick<Task, "deliveryHistory" | "reviewFeedbackHistory" | "lastFeedback">,
+): string {
+  const lines: string[] = [];
+  const receipts = task.deliveryHistory ?? [];
+  const feedbacks = task.reviewFeedbackHistory ?? [];
+
+  if (receipts.length > 0) {
+    for (let i = 0; i < receipts.length; i += 1) {
+      const r = receipts[i];
+      if (!r) continue;
+      const roundNum = r.round ?? i + 1;
+      const fb = feedbacks[i] ?? (i === receipts.length - 1 ? task.lastFeedback : null);
+      const deltaNote = r.changesSinceLastReject ? ` | 本轮增量修改: ${r.changesSinceLastReject}` : "";
+      const fbNote = fb ? ` -> 人类打回(${fb.reviewerName}): ${fb.reason}` : "";
+      lines.push(`[第${roundNum}版交付] ${r.summary}${deltaNote}${fbNote}`);
+    }
+  } else if (feedbacks.length > 0) {
+    for (const fb of feedbacks) {
+      lines.push(`[第${fb.round}轮打回] ${fb.reviewerName}: ${fb.reason}`);
+    }
+  } else if (task.lastFeedback) {
+    lines.push(`[第${task.lastFeedback.round}轮打回] ${task.lastFeedback.reviewerName}: ${task.lastFeedback.reason}`);
+  }
+
+  return lines.join("\n");
 }
 
 export function isTaskBlocked(

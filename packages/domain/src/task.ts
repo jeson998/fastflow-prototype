@@ -62,14 +62,52 @@ export interface TaskHumanSteer {
   deliveredAt?: string | null;
 }
 
+export type ClarificationPhase = "preflight" | "mid_coding";
+
+export interface TaskCheckpoint {
+  workBranch?: string | null;
+  worktreePath?: string | null;
+  completedSummary?: string | null;
+  progressStage?: TaskProgressPulseStage | null;
+  savedAt?: string;
+}
+
+export interface ClarificationHumanAnswer {
+  selectedOption?: string | null;
+  freeText?: string | null;
+  combinedReply: string;
+  answeredBy: string;
+  answeredAt: string;
+}
+
+export interface ClarificationRound {
+  id: string;
+  round: number;
+  phase: ClarificationPhase;
+  actorId: MemberId;
+  actorName: string;
+  question: string;
+  options: string[];
+  recommendedIndex?: number;
+  context?: string | null;
+  checkpoint?: TaskCheckpoint | null;
+  askedAt: string;
+  humanAnswer?: ClarificationHumanAnswer | null;
+}
+
 export interface TaskPendingDecision {
   id?: string;
+  round?: number;
+  phase?: ClarificationPhase;
   kind: "clarification" | "circuit_breaker";
   question: string;
   options: string[];
   recommendedIndex?: number;
   context?: string | null;
+  checkpoint?: TaskCheckpoint | null;
   createdAt: string;
+  selectedOption?: string | null;
+  freeText?: string | null;
   answer?: string | null;
   answeredBy?: string | null;
   answeredAt?: string | null;
@@ -82,6 +120,8 @@ export interface TaskDeliveryReceipt {
   actorName: string;
   actorType: ActorType;
   summary: string;
+  changesSinceLastReject?: string | null;
+  previousRejectReason?: string | null;
   commitSha?: string | null;
   prUrl?: string | null;
   branch?: string | null;
@@ -95,6 +135,8 @@ export interface TaskDeliveryReceipt {
   durationSec?: number | null;
   deliveredAt: string;
 }
+
+export type DeliveryReceipt = TaskDeliveryReceipt;
 
 export interface TaskReviewFeedback {
   round: number;
@@ -204,9 +246,12 @@ export interface Task {
   progressPulse?: TaskProgressPulse | null;
   pendingHumanSteer?: TaskHumanSteer | null;
   pendingDecision?: TaskPendingDecision | null;
+  clarificationThread?: ClarificationRound[];
+  latestCheckpoint?: TaskCheckpoint | null;
   deliveryReceipt?: TaskDeliveryReceipt | null;
   deliveryHistory?: TaskDeliveryReceipt[];
   lastFeedback?: TaskReviewFeedback | null;
+  reviewFeedbackHistory?: TaskReviewFeedback[];
 }
 
 export interface CreateTaskInput {

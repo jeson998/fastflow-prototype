@@ -727,5 +727,79 @@ describe("SQLite repositories", () => {
     };
     await events.append(auditEvent);
     expect(await events.listByTaskId("task-v020")).toHaveLength(1);
+
+    // v0.3.1 lossless persistence for clarificationThread, latestCheckpoint, and deliveryHistory with incremental diffs
+    const v031Task: Task = {
+      id: "task-v031",
+      title: "多轮沟通与增量交付单",
+      projectId: "p-core",
+      assigneeId: "ag-core",
+      collaboratorIds: [],
+      priority: "high",
+      dueDate: null,
+      column: "review",
+      completed: false,
+      createdAt: "2026-12-13T10:10:00.000Z",
+      updatedAt: "2026-12-13T10:50:00.000Z",
+      version: 4,
+      deviceId: "dev-1",
+      clarificationThread: [
+        {
+          id: "clr-1",
+          round: 1,
+          phase: "mid_coding",
+          actorId: "ag-core",
+          actorName: "全栈Agent",
+          question: "是否保留旧分支？",
+          options: ["保留"],
+          checkpoint: {
+            workBranch: "feat/v031-test",
+            completedSummary: "已完成协议层",
+            progressStage: 2,
+          },
+          askedAt: "2026-12-13T10:20:00.000Z",
+          humanAnswer: {
+            selectedOption: "保留",
+            freeText: "继续推进",
+            combinedReply: "已选「保留」；补充说明：继续推进",
+            answeredBy: "林致远",
+            answeredAt: "2026-12-13T10:22:00.000Z",
+          },
+        },
+      ],
+      latestCheckpoint: {
+        workBranch: "feat/v031-test",
+        completedSummary: "已完成协议层",
+        progressStage: 2,
+      },
+      deliveryHistory: [
+        {
+          id: "r-1",
+          round: 1,
+          actorId: "ag-core",
+          actorName: "全栈Agent",
+          actorType: "agent",
+          summary: "第 1 版实现",
+          deliveredAt: "2026-12-13T10:30:00.000Z",
+        },
+        {
+          id: "r-2",
+          round: 2,
+          actorId: "ag-core",
+          actorName: "全栈Agent",
+          actorType: "agent",
+          summary: "第 2 版实现",
+          changesSinceLastReject: "已按批注补充空状态处理",
+          previousRejectReason: "缺少空状态提示",
+          deliveredAt: "2026-12-13T10:50:00.000Z",
+        },
+      ],
+    };
+    await tasks.save(v031Task);
+    const loadedV031 = await tasks.getById("task-v031");
+    expect(loadedV031?.clarificationThread).toHaveLength(1);
+    expect(loadedV031?.latestCheckpoint?.workBranch).toBe("feat/v031-test");
+    expect(loadedV031?.deliveryHistory).toHaveLength(2);
+    expect(loadedV031?.deliveryHistory?.[1]?.changesSinceLastReject).toBe("已按批注补充空状态处理");
   });
 });
