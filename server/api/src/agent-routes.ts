@@ -2,15 +2,23 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type {
+  ClarificationPhase,
+  ClarificationRound,
   OrchestrationConfigSet,
   OrchestrationStageKey,
   ProjectDevRule,
   Task,
+  TaskCheckpoint,
   TaskDeliveryReceipt,
   TaskProgressPulseStage,
+  TaskReviewFeedback,
 } from "@fastflow/domain";
 import {
+  composeClarificationReply,
   evaluateEffectiveRiskLevel,
+  formatClarificationHistory,
+  formatRejectionHistory,
+  getLatestTaskCheckpoint,
   getProgressPulseLabel,
   getUnblockedDownstreamTasks,
   isTaskBlocked,
@@ -41,6 +49,16 @@ const claimBodySchema = z.object({
   actorName: z.string().max(80).optional(),
 });
 
+const checkpointSchema = z.object({
+  workBranch: z.string().max(160).nullable().optional(),
+  worktreePath: z.string().max(400).nullable().optional(),
+  completedSummary: z.string().max(1000).nullable().optional(),
+  progressStage: z
+    .union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)])
+    .nullable()
+    .optional(),
+});
+
 const preflightBodySchema = z.object({
   leaseToken: z.string().min(1),
   mode: z.enum(["ack_plan", "request_reassign", "ask_human"]),
@@ -52,6 +70,7 @@ const preflightBodySchema = z.object({
   options: z.array(z.string().max(200)).max(6).optional(),
   recommendedIndex: z.number().int().min(0).max(5).optional(),
   context: z.string().max(1000).optional(),
+  checkpoint: checkpointSchema.optional(),
 });
 
 const progressBodySchema = z.object({
@@ -66,6 +85,7 @@ const deliverBodySchema = z.object({
   leaseToken: z.string().min(1),
   outcome: z.enum(["delivered", "gate_failed"]).optional().default("delivered"),
   summary: z.string().min(1).max(2000),
+  changesSinceLastReject: z.string().max(2000).optional(),
   commitSha: z.string().max(64).optional(),
   prUrl: z.string().max(500).optional(),
   branch: z.string().max(160).optional(),
@@ -85,6 +105,8 @@ const askBodySchema = z.object({
   options: z.array(z.string().max(200)).max(6).optional().default([]),
   recommendedIndex: z.number().int().min(0).max(5).optional(),
   context: z.string().max(1000).optional(),
+  phase: z.enum(["preflight", "mid_coding"]).optional(),
+  checkpoint: checkpointSchema.optional(),
 });
 
 const releaseBodySchema = z.object({
@@ -104,11 +126,17 @@ const humanSteerBodySchema = z.object({
   authorName: z.string().max(80).optional(),
 });
 
-const humanDecisionBodySchema = z.object({
-  answer: z.string().min(1).max(1000),
-  action: z.enum(["resume", "takeover"]).optional().default("resume"),
-  actorName: z.string().max(80).optional(),
-});
+const humanDecisionBodySchema = z
+  .object({
+    answer: z.string().max(1000).optional(),
+    selectedOption: z.string().max(300).nullable().optional(),
+    freeText: z.string().max(1000).nullable().optional(),
+    action: z.enum(["resume", "takeover"]).optional().default("resume"),
+    actorName: z.string().max(80).optional(),
+  })
+  .refine((data) => Boolean(data.answer?.trim() || data.selectedOption?.trim() || data.freeText?.trim()), {
+    message: "请至少选择一个选项或输入回复内容",
+  });
 
 const humanReviewBodySchema = z.object({
   decision: z.enum(["approve", "reject"]),
@@ -170,7 +198,7 @@ export function registerAgentAndOrchestrationRoutes(
     for (const rec of expired) {
       await repository.deleteTaskLease(workspaceId, rec.taskId);
       const task = await repository.getTaskState(workspaceId, rec.taskId);
-      if (!task || task.completed) continue;
+      if (!task || task.completed || task.executionState === "needs_decision") continue;
       const retryCount = (task.retryCount ?? 0) + 1;
       const maxRetries = task.maxRetries ?? DEFAULT_MAX_RETRIES;
       const circuitBroken = retryCount >= maxRetries;
@@ -260,6 +288,12 @@ export function registerAgentAndOrchestrationRoutes(
       projectRules.length > 0 ? projectRules.map((r) => `- ${r.content}`).join("\n") : "（暂无历史项目避坑规范）";
 
     const verifyCommand = task.verifyCommandOverride ?? project?.verifyCommand ?? "npm run typecheck && npm run test";
+    const latestCheckpoint = getLatestTaskCheckpoint(task);
+    const clarificationThread = task.clarificationThread ?? [];
+    const deliveryHistory = task.deliveryHistory ?? [];
+    const clarificationHistoryText = formatClarificationHistory(clarificationThread, latestCheckpoint);
+    const rejectionHistoryText = formatRejectionHistory(task);
+
     const vars = {
       project_name: project?.name ?? "默认项目",
       repo_path: project?.repoPath ?? "",
@@ -273,6 +307,8 @@ export function registerAgentAndOrchestrationRoutes(
       upstream_handoffs: upstreamText,
       project_rules: rulesText,
       project_prompt_addendum: project?.promptAddendum ?? "",
+      clarification_history: clarificationHistoryText,
+      rejection_history: rejectionHistoryText,
     };
 
     const effectiveStageConfig = configSet.stages[assignedModel.effectiveStageKey];
@@ -289,6 +325,8 @@ export function registerAgentAndOrchestrationRoutes(
       project?.promptAddendum,
     );
 
+    const latestAnsweredRound = [...clarificationThread].reverse().find((r) => Boolean(r.humanAnswer)) ?? null;
+
     return {
       parentGoal: vars.parent_goal,
       upstreamHandoffs,
@@ -297,13 +335,150 @@ export function registerAgentAndOrchestrationRoutes(
       writeScope: task.writeScope ?? [],
       verifyCommand,
       lastFeedback: task.lastFeedback ?? null,
-      pendingDecisionAnswer: task.pendingDecision?.answeredAt ? task.pendingDecision : null,
+      reviewFeedbackHistory: task.reviewFeedbackHistory ?? [],
+      clarificationThread,
+      latestCheckpoint,
+      deliveryHistory,
+      clarificationHistory: clarificationHistoryText,
+      rejectionHistory: rejectionHistoryText,
+      pendingDecisionAnswer: task.pendingDecision?.answeredAt
+        ? task.pendingDecision
+        : latestAnsweredRound?.humanAnswer
+          ? {
+              id: latestAnsweredRound.id,
+              kind: "clarification" as const,
+              question: latestAnsweredRound.question,
+              options: latestAnsweredRound.options,
+              createdAt: latestAnsweredRound.askedAt,
+              answer: latestAnsweredRound.humanAnswer.combinedReply,
+              answeredBy: latestAnsweredRound.humanAnswer.answeredBy,
+              answeredAt: latestAnsweredRound.humanAnswer.answeredAt,
+            }
+          : null,
       renderedSystemPrompt,
       renderedTaskBrief,
       renderedPreflightPrompt,
       assignedModel,
       crossReviewModel,
     };
+  };
+
+  const applyClarificationAsk = async (params: {
+    token: AgentTokenRecord;
+    task: Task;
+    actorName: string;
+    nowIso: string;
+    question: string;
+    options?: string[];
+    recommendedIndex?: number;
+    context?: string;
+    phase?: ClarificationPhase;
+    checkpoint?: z.infer<typeof checkpointSchema>;
+  }) => {
+    const { token, task, actorName, nowIso } = params;
+    await repository.deleteTaskLease(token.workspaceId, task.id);
+
+    const decisionId = randomUUID();
+    const question = params.question.trim() || "需求存在业务歧义，请拍板确认";
+    const options = (params.options ?? []).map((o) => o.trim()).filter(Boolean);
+    const inferredPhase: ClarificationPhase =
+      params.phase ??
+      (params.checkpoint ||
+      (task.progressPulse?.stage ?? 1) >= 2 ||
+      task.executionState === "coding" ||
+      task.executionState === "verifying" ||
+      task.executionState === "cross_reviewing"
+        ? "mid_coding"
+        : "preflight");
+
+    const rawCp = params.checkpoint;
+    const normalizedCheckpoint: TaskCheckpoint | null =
+      rawCp && (rawCp.workBranch || rawCp.worktreePath || rawCp.completedSummary || rawCp.progressStage)
+        ? {
+            workBranch: rawCp.workBranch?.trim() || task.workBranch || null,
+            worktreePath: rawCp.worktreePath?.trim() || null,
+            completedSummary: rawCp.completedSummary?.trim() || null,
+            progressStage: rawCp.progressStage ?? task.progressPulse?.stage ?? null,
+            savedAt: nowIso,
+          }
+        : inferredPhase === "mid_coding" && (task.workBranch || task.progressPulse?.stage)
+          ? {
+              workBranch: task.workBranch ?? null,
+              worktreePath: task.latestCheckpoint?.worktreePath ?? null,
+              completedSummary: task.progressPulse?.detail ?? task.latestCheckpoint?.completedSummary ?? null,
+              progressStage: task.progressPulse?.stage ?? null,
+              savedAt: nowIso,
+            }
+          : null;
+
+    const existingThread = task.clarificationThread ?? [];
+    const round = existingThread.length + 1;
+    const newRound: ClarificationRound = {
+      id: decisionId,
+      round,
+      phase: inferredPhase,
+      actorId: token.agentId,
+      actorName,
+      question,
+      options,
+      recommendedIndex: params.recommendedIndex,
+      context: params.context?.trim() || null,
+      checkpoint: normalizedCheckpoint,
+      askedAt: nowIso,
+      humanAnswer: null,
+    };
+
+    const updated: Task = {
+      ...task,
+      executionState: "needs_decision",
+      claimLease: null,
+      retryCount: task.retryCount ?? 0,
+      workBranch: normalizedCheckpoint?.workBranch ?? task.workBranch ?? null,
+      latestCheckpoint: normalizedCheckpoint ?? task.latestCheckpoint ?? null,
+      clarificationThread: [...existingThread, newRound],
+      pendingDecision: {
+        id: decisionId,
+        round,
+        phase: inferredPhase,
+        kind: "clarification",
+        question,
+        options,
+        recommendedIndex: params.recommendedIndex,
+        context: params.context?.trim() || null,
+        checkpoint: normalizedCheckpoint,
+        createdAt: nowIso,
+      },
+      version: task.version + 1,
+      updatedAt: nowIso,
+    };
+
+    await repository.upsertTaskState(token.workspaceId, updated);
+    const branchBadge = normalizedCheckpoint?.workBranch ? ` · 分支 ${normalizedCheckpoint.workBranch}` : "";
+    const auditSummary =
+      inferredPhase === "mid_coding"
+        ? `第 ${round} 轮追问（写码中途挂起${branchBadge}）：${question}`
+        : `第 ${round} 轮探路提问：${question}`;
+
+    await repository.appendTaskAuditEvent(token.workspaceId, {
+      id: randomUUID(),
+      taskId: task.id,
+      projectId: task.projectId,
+      eventType: "decision_requested",
+      actorId: token.agentId,
+      actorName,
+      actorType: "agent",
+      summary: auditSummary,
+      meta: {
+        decisionId,
+        round,
+        phase: inferredPhase,
+        options,
+        checkpoint: normalizedCheckpoint,
+      },
+      occurredAt: nowIso,
+    });
+    await repository.recordSystemSyncChange(token.workspaceId, "task", updated.id, updated.version, updated, nowIso);
+    return { decisionId, round, phase: inferredPhase, checkpoint: normalizedCheckpoint, task: updated };
   };
 
   // ==================== /agent/v1/* ENDPOINTS ====================
@@ -689,41 +864,29 @@ export function registerAgentAndOrchestrationRoutes(
       return { ok: true, mode: "request_reassign", task: updated };
     }
 
-    // mode === "ask_human"
-    await repository.deleteTaskLease(token.workspaceId, id);
-    const decisionId = randomUUID();
-    const question = body.question?.trim() || "需求存在业务歧义，请拍板确认";
-    const updated: Task = {
-      ...task,
-      executionState: "needs_decision",
-      claimLease: null,
-      pendingDecision: {
-        id: decisionId,
-        kind: "clarification",
-        question,
-        options: body.options ?? [],
-        recommendedIndex: body.recommendedIndex,
-        context: body.context ?? null,
-        createdAt: nowIso,
-      },
-      version: task.version + 1,
-      updatedAt: nowIso,
-    };
-    await repository.upsertTaskState(token.workspaceId, updated);
-    await repository.appendTaskAuditEvent(token.workspaceId, {
-      id: randomUUID(),
-      taskId: task.id,
-      projectId: task.projectId,
-      eventType: "decision_requested",
-      actorId: token.agentId,
+    // mode === "ask_human" -> unified multi-round clarification stack
+    const askResult = await applyClarificationAsk({
+      token,
+      task,
       actorName: lease.lease.actorName,
-      actorType: "agent",
-      summary: `探路反问待拍板：${question}`,
-      meta: { decisionId, options: body.options ?? [] },
-      occurredAt: nowIso,
+      nowIso,
+      question: body.question ?? "需求存在业务歧义，请拍板确认",
+      options: body.options,
+      recommendedIndex: body.recommendedIndex,
+      context: body.context,
+      phase: "preflight",
+      checkpoint: body.checkpoint,
     });
-    await repository.recordSystemSyncChange(token.workspaceId, "task", updated.id, updated.version, updated, nowIso);
-    return { ok: true, mode: "ask_human", decisionId, task: updated };
+    return {
+      ok: true,
+      mode: "ask_human",
+      decisionId: askResult.decisionId,
+      round: askResult.round,
+      phase: askResult.phase,
+      checkpoint: askResult.checkpoint,
+      retryCount: askResult.task.retryCount ?? 0,
+      task: askResult.task,
+    };
   });
 
   const handleProgressOrHeartbeat = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -810,38 +973,28 @@ export function registerAgentAndOrchestrationRoutes(
     const task = await repository.getTaskState(token.workspaceId, id);
     if (!task) return reply.code(404).send({ code: "TASK_NOT_FOUND", error: "任务不存在" });
 
-    await repository.deleteTaskLease(token.workspaceId, id);
-    const decisionId = randomUUID();
-    const updated: Task = {
-      ...task,
-      executionState: "needs_decision",
-      claimLease: null,
-      pendingDecision: {
-        id: decisionId,
-        kind: "clarification",
-        question: body.question,
-        options: body.options,
-        recommendedIndex: body.recommendedIndex,
-        context: body.context ?? null,
-        createdAt: nowIso,
-      },
-      version: task.version + 1,
-      updatedAt: nowIso,
-    };
-    await repository.upsertTaskState(token.workspaceId, updated);
-    await repository.appendTaskAuditEvent(token.workspaceId, {
-      id: randomUUID(),
-      taskId: task.id,
-      projectId: task.projectId,
-      eventType: "decision_requested",
-      actorId: token.agentId,
+    const askResult = await applyClarificationAsk({
+      token,
+      task,
       actorName: lease.lease.actorName,
-      actorType: "agent",
-      summary: `提出歧义待拍板：${body.question}`,
-      occurredAt: nowIso,
+      nowIso,
+      question: body.question,
+      options: body.options,
+      recommendedIndex: body.recommendedIndex,
+      context: body.context,
+      phase: body.phase,
+      checkpoint: body.checkpoint,
     });
-    await repository.recordSystemSyncChange(token.workspaceId, "task", updated.id, updated.version, updated, nowIso);
-    return { ok: true, executionState: "needs_decision", decisionId };
+    return {
+      ok: true,
+      executionState: "needs_decision",
+      decisionId: askResult.decisionId,
+      round: askResult.round,
+      phase: askResult.phase,
+      checkpoint: askResult.checkpoint,
+      retryCount: askResult.task.retryCount ?? 0,
+      task: askResult.task,
+    };
   });
 
   app.post("/agent/v1/tasks/:id/release", async (request, reply) => {
@@ -953,6 +1106,8 @@ export function registerAgentAndOrchestrationRoutes(
       actorName: lease.lease.actorName,
       actorType: "agent",
       summary: body.summary,
+      changesSinceLastReject: body.changesSinceLastReject?.trim() || null,
+      previousRejectReason: task.lastFeedback?.reason ?? null,
       commitSha: body.commitSha ?? null,
       prUrl: body.prUrl ?? null,
       branch: body.branch ?? null,
@@ -991,7 +1146,7 @@ export function registerAgentAndOrchestrationRoutes(
         updatedAt: nowIso,
       },
       deliveryReceipt: receipt,
-      deliveryHistory: [...(task.deliveryHistory ?? []), receipt].slice(-5),
+      deliveryHistory: [...(task.deliveryHistory ?? []), receipt].slice(-20),
       version: task.version + 1,
       updatedAt: nowIso,
     };
@@ -1043,10 +1198,12 @@ export function registerAgentAndOrchestrationRoutes(
     return {
       ok: true,
       receiptId: receipt.id,
+      round,
       autoApproved: autoApprove,
       nextColumn: updated.column,
       executionState: updated.executionState,
       unlockedTaskIds,
+      receipt,
     };
   });
 
@@ -1224,6 +1381,37 @@ export function registerAgentAndOrchestrationRoutes(
     const nowIso = nowDate().toISOString();
     const actorName = body.actorName?.trim() || "负责人";
     const wasCircuitBreaker = task.pendingDecision?.kind === "circuit_breaker";
+    const selectedOption = body.selectedOption?.trim() || null;
+    const freeText = body.freeText?.trim() || null;
+    const combinedReply =
+      selectedOption || freeText
+        ? composeClarificationReply(selectedOption, freeText, body.answer?.trim() || "已确认，继续执行")
+        : body.answer?.trim() || "已确认，继续执行";
+
+    const existingThread = task.clarificationThread ?? [];
+    let nextThread = existingThread;
+    let answeredRoundNum: number | null = null;
+    if (!wasCircuitBreaker && existingThread.length > 0) {
+      const lastIndex = existingThread.length - 1;
+      const lastRound = existingThread[lastIndex];
+      if (lastRound && !lastRound.humanAnswer) {
+        answeredRoundNum = lastRound.round;
+        nextThread = existingThread.map((item, idx) =>
+          idx === lastIndex
+            ? {
+                ...item,
+                humanAnswer: {
+                  selectedOption,
+                  freeText,
+                  combinedReply,
+                  answeredBy: actorName,
+                  answeredAt: nowIso,
+                },
+              }
+            : item,
+        );
+      }
+    }
 
     const updated: Task = {
       ...task,
@@ -1231,14 +1419,8 @@ export function registerAgentAndOrchestrationRoutes(
       targetActorType: body.action === "takeover" ? "human" : task.targetActorType,
       executionState: body.action === "takeover" ? "coding" : "queued",
       retryCount: wasCircuitBreaker ? 0 : (task.retryCount ?? 0),
-      pendingDecision: task.pendingDecision
-        ? {
-            ...task.pendingDecision,
-            answer: body.answer.trim(),
-            answeredBy: actorName,
-            answeredAt: nowIso,
-          }
-        : null,
+      clarificationThread: nextThread,
+      pendingDecision: null,
       version: task.version + 1,
       updatedAt: nowIso,
     };
@@ -1253,10 +1435,12 @@ export function registerAgentAndOrchestrationRoutes(
       actorType: "human",
       summary:
         body.action === "takeover"
-          ? `${actorName} 拍板并转交真人接手：${body.answer.trim()}`
-          : `${actorName} 完成拍板并恢复派单：${body.answer.trim()}`,
+          ? `${actorName} 拍板并转交真人接手：${combinedReply}`
+          : `${actorName} 回复${answeredRoundNum ? `第 ${answeredRoundNum} 轮提问` : "拍板"}并唤醒续跑：${combinedReply}`,
+      meta: { round: answeredRoundNum, selectedOption, freeText },
       occurredAt: nowIso,
     });
+    await repository.recordSystemSyncChange(workspaceId, "task", updated.id, updated.version, updated, nowIso);
     return { ok: true, task: updated };
   });
 
@@ -1345,20 +1529,23 @@ export function registerAgentAndOrchestrationRoutes(
       await repository.saveProjectRule(workspaceId, promotedRule);
     }
 
+    const feedback: TaskReviewFeedback = {
+      round: retryCount,
+      reason,
+      reviewerId: userId,
+      reviewerName,
+      promotedRuleId: promotedRule?.id ?? null,
+      createdAt: nowIso,
+    };
+
     const updated: Task = {
       ...task,
       column: "week",
       completed: false,
       executionState: circuitBroken ? "needs_decision" : "queued",
       retryCount,
-      lastFeedback: {
-        round: retryCount,
-        reason,
-        reviewerId: userId,
-        reviewerName,
-        promotedRuleId: promotedRule?.id ?? null,
-        createdAt: nowIso,
-      },
+      lastFeedback: feedback,
+      reviewFeedbackHistory: [...(task.reviewFeedbackHistory ?? []), feedback].slice(-20),
       pendingDecision: circuitBroken
         ? {
             id: randomUUID(),
@@ -1368,7 +1555,7 @@ export function registerAgentAndOrchestrationRoutes(
             recommendedIndex: 0,
             createdAt: nowIso,
           }
-        : (task.pendingDecision ?? null),
+        : null,
       version: task.version + 1,
       updatedAt: nowIso,
     };

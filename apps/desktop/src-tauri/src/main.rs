@@ -1603,4 +1603,234 @@ mod tests {
         let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
         let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
     }
+
+    #[test]
+    fn agent_loopback_v031_multi_round_ask_checkpoint_reaper_immunity_and_delivery_history() {
+        let path = temp_db_path("agent-loopback-v031");
+        let conn = open_database(&path).expect("open db");
+
+        conn.execute(
+            "INSERT INTO fastflow_entities (entity_type, id, payload) VALUES ('project', 'p-1', ?1)",
+            params!["{\"id\":\"p-1\",\"name\":\"快流核心\",\"maxConcurrency\":2,\"monthlyBudget\":55555}"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO fastflow_entities (entity_type, id, payload) VALUES ('task', 't-multi', ?1)",
+            params!["{\"id\":\"t-multi\",\"title\":\"多轮追问与增量交付\",\"projectId\":\"p-1\",\"column\":\"week\",\"completed\":false,\"version\":1,\"retryCount\":0}"],
+        )
+        .unwrap();
+
+        let created = create_agent_token_in_db(&conn, "ag-core", "全栈Agent", None).expect("token");
+        let mut headers = HashMap::new();
+        headers.insert("host".into(), "127.0.0.1:18787".into());
+        headers.insert("authorization".into(), format!("Bearer {}", created.token));
+
+        // Claim 1 -> Round 1 preflight ask_human
+        let (c1_st, _, c1_body, _) =
+            agent_server::handle_http_request(&conn, "POST", "/agent/v1/tasks/t-multi/claim", &headers, b"{}");
+        assert_eq!(c1_st, 200);
+        let lease1 = c1_body["leaseToken"].as_str().unwrap().to_string();
+
+        let ask1_payload = serde_json::json!({
+            "leaseToken": lease1,
+            "mode": "ask_human",
+            "question": "是否保留旧表结构？",
+            "options": ["平滑兼容", "重建表"]
+        })
+        .to_string();
+        let (a1_st, _, a1_body, _) = agent_server::handle_http_request(
+            &conn,
+            "POST",
+            "/agent/v1/tasks/t-multi/preflight",
+            &headers,
+            ask1_payload.as_bytes(),
+        );
+        assert_eq!(a1_st, 200);
+        assert_eq!(a1_body["round"], 1);
+        assert_eq!(a1_body["retryCount"], 0);
+
+        // Simulate human replying to Round 1 in local SQLite (as Desktop UI does)
+        let mut t_after_a1: serde_json::Value = serde_json::from_str(
+            &conn
+                .query_row(
+                    "SELECT payload FROM fastflow_entities WHERE entity_type = 'task' AND id = 't-multi'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        t_after_a1["column"] = serde_json::json!("week");
+        t_after_a1["executionState"] = serde_json::json!("queued");
+        t_after_a1["pendingDecision"] = serde_json::Value::Null;
+        t_after_a1["clarificationThread"][0]["humanAnswer"] = serde_json::json!({
+            "selectedOption": "平滑兼容",
+            "freeText": "无损升级旧库",
+            "combinedReply": "已选「平滑兼容」；补充说明：无损升级旧库",
+            "answeredBy": "林致远",
+            "answeredAt": "2026-12-13T10:05:00Z"
+        });
+        conn.execute(
+            "UPDATE fastflow_entities SET payload = ?1 WHERE entity_type = 'task' AND id = 't-multi'",
+            params![t_after_a1.to_string()],
+        )
+        .unwrap();
+
+        // Claim 2 -> carries Round 1 answer -> mid_coding /ask with workBranch checkpoint
+        let (c2_st, _, c2_body, _) =
+            agent_server::handle_http_request(&conn, "POST", "/agent/v1/tasks/t-multi/claim", &headers, b"{}");
+        assert_eq!(c2_st, 200);
+        assert!(c2_body["dispatchBrief"]["renderedSystemPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("无损升级旧库"));
+        let lease2 = c2_body["leaseToken"].as_str().unwrap().to_string();
+
+        let ask2_payload = serde_json::json!({
+            "leaseToken": lease2,
+            "phase": "mid_coding",
+            "question": "检查点分支名是否沿用 feat/v031？",
+            "checkpoint": {
+                "workBranch": "feat/v031-rust-cp",
+                "completedSummary": "已完成 SQLite 升级",
+                "progressStage": 2
+            }
+        })
+        .to_string();
+        let (a2_st, _, a2_body, _) = agent_server::handle_http_request(
+            &conn,
+            "POST",
+            "/agent/v1/tasks/t-multi/ask",
+            &headers,
+            ask2_payload.as_bytes(),
+        );
+        assert_eq!(a2_st, 200);
+        assert_eq!(a2_body["round"], 2);
+        assert_eq!(a2_body["phase"], "mid_coding");
+        assert_eq!(a2_body["retryCount"], 0);
+
+        // Reaper running far in the future must NOT reap a waiting needs_decision task!
+        let reaped = agent_server::reap_expired_leases_in_db(&conn, "2099-01-01T00:00:00Z");
+        assert_eq!(reaped, 0);
+
+        // Claim while waiting must return 423 AWAITING_DECISION
+        let (wait_st, _, wait_body, _) =
+            agent_server::handle_http_request(&conn, "POST", "/agent/v1/tasks/t-multi/claim", &headers, b"{}");
+        assert_eq!(wait_st, 423);
+        assert_eq!(wait_body["code"], "AWAITING_DECISION");
+
+        // Human answers Round 2
+        let mut t_after_a2: serde_json::Value = serde_json::from_str(
+            &conn
+                .query_row(
+                    "SELECT payload FROM fastflow_entities WHERE entity_type = 'task' AND id = 't-multi'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        t_after_a2["column"] = serde_json::json!("week");
+        t_after_a2["executionState"] = serde_json::json!("queued");
+        t_after_a2["pendingDecision"] = serde_json::Value::Null;
+        t_after_a2["clarificationThread"][1]["humanAnswer"] = serde_json::json!({
+            "freeText": "是的，继续在 feat/v031-rust-cp 推进",
+            "combinedReply": "是的，继续在 feat/v031-rust-cp 推进",
+            "answeredBy": "林致远",
+            "answeredAt": "2026-12-13T10:15:00Z"
+        });
+        conn.execute(
+            "UPDATE fastflow_entities SET payload = ?1 WHERE entity_type = 'task' AND id = 't-multi'",
+            params![t_after_a2.to_string()],
+        )
+        .unwrap();
+
+        // Claim 3 -> restores latestCheckpoint & delivers Round 1 + Round 2 with changesSinceLastReject
+        let (c3_st, _, c3_body, _) =
+            agent_server::handle_http_request(&conn, "POST", "/agent/v1/tasks/t-multi/claim", &headers, b"{}");
+        assert_eq!(c3_st, 200);
+        assert_eq!(c3_body["task"]["retryCount"], 0);
+        assert_eq!(c3_body["dispatchBrief"]["latestCheckpoint"]["workBranch"], "feat/v031-rust-cp");
+        assert!(c3_body["dispatchBrief"]["renderedSystemPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("feat/v031-rust-cp"));
+
+        let lease3 = c3_body["leaseToken"].as_str().unwrap().to_string();
+        let del1_payload = serde_json::json!({
+            "leaseToken": lease3,
+            "summary": "第1版交付",
+            "branch": "feat/v031-rust-cp",
+            "verifyExitCode": 0
+        })
+        .to_string();
+        let (d1_st, _, d1_body, _) = agent_server::handle_http_request(
+            &conn,
+            "POST",
+            "/agent/v1/tasks/t-multi/deliver",
+            &headers,
+            del1_payload.as_bytes(),
+        );
+        assert_eq!(d1_st, 200);
+        assert_eq!(d1_body["round"], 1);
+
+        // Simulate human reject -> Claim 4 -> Deliver Round 2 with changesSinceLastReject
+        let mut t_rej: serde_json::Value = serde_json::from_str(
+            &conn
+                .query_row(
+                    "SELECT payload FROM fastflow_entities WHERE entity_type = 'task' AND id = 't-multi'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        t_rej["column"] = serde_json::json!("week");
+        t_rej["executionState"] = serde_json::json!("queued");
+        t_rej["retryCount"] = serde_json::json!(1);
+        t_rej["lastFeedback"] = serde_json::json!({
+            "round": 1,
+            "reason": "请补充边界测试",
+            "reviewerName": "林致远",
+            "createdAt": "2026-12-13T10:30:00Z"
+        });
+        conn.execute(
+            "UPDATE fastflow_entities SET payload = ?1 WHERE entity_type = 'task' AND id = 't-multi'",
+            params![t_rej.to_string()],
+        )
+        .unwrap();
+
+        let (c4_st, _, c4_body, _) =
+            agent_server::handle_http_request(&conn, "POST", "/agent/v1/tasks/t-multi/claim", &headers, b"{}");
+        assert_eq!(c4_st, 200);
+        assert!(c4_body["dispatchBrief"]["renderedSystemPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("请补充边界测试"));
+
+        let lease4 = c4_body["leaseToken"].as_str().unwrap().to_string();
+        let del2_payload = serde_json::json!({
+            "leaseToken": lease4,
+            "summary": "第2版交付完成",
+            "changesSinceLastReject": "已补充 Rust 回环多轮问答边界测试",
+            "verifyExitCode": 0
+        })
+        .to_string();
+        let (d2_st, _, d2_body, _) = agent_server::handle_http_request(
+            &conn,
+            "POST",
+            "/agent/v1/tasks/t-multi/deliver",
+            &headers,
+            del2_payload.as_bytes(),
+        );
+        assert_eq!(d2_st, 200);
+        assert_eq!(d2_body["round"], 2);
+        assert_eq!(d2_body["receipt"]["changesSinceLastReject"], "已补充 Rust 回环多轮问答边界测试");
+        assert_eq!(d2_body["receipt"]["previousRejectReason"], "请补充边界测试");
+
+        drop(conn);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+    }
 }

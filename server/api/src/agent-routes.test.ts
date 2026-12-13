@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDefaultOrchestrationConfigSet } from "@fastflow/domain";
 import { buildApp } from "./app";
@@ -443,5 +445,467 @@ describe("FastFlow v0.3.0 /agent/v1/* protocol & 4-layer finance isolation", () 
     });
     expect(lockedClaim.statusCode).toBe(423);
     expect(lockedClaim.json<{ code: string }>().code).toBe("CIRCUIT_BROKEN");
+  });
+
+  it("supports v0.3.1 multi-round clarification with mid-coding checkpoint, zero retry penalty, reaper immunity, and multi-round delivery diffs", async () => {
+    const nowRef = { current: new Date("2026-12-13T10:00:00.000Z") };
+    const { api, owner, agent1 } = await setupWorkspaceWithAgent(nowRef);
+
+    // Claim 1 -> Round 1 preflight ask_human
+    const claim1 = await api.inject({
+      method: "POST",
+      url: "/agent/v1/tasks/t-1/claim",
+      headers: { authorization: `Bearer ${agent1.token}` },
+      payload: { actorName: "全栈Agent" },
+    });
+    expect(claim1.statusCode).toBe(200);
+    const lease1 = claim1.json<{ leaseToken: string }>().leaseToken;
+
+    const askRound1 = await api.inject({
+      method: "POST",
+      url: "/agent/v1/tasks/t-1/preflight",
+      headers: { authorization: `Bearer ${agent1.token}` },
+      payload: {
+        leaseToken: lease1,
+        mode: "ask_human",
+        question: "是否需要保留旧版 v0.3.0 兼容字段？",
+        options: ["保留平滑兼容", "直接废弃旧字段"],
+        recommendedIndex: 0,
+      },
+    });
+    expect(askRound1.statusCode).toBe(200);
+    const askRound1Body = askRound1.json<{
+      round: number;
+      retryCount: number;
+      task: { clarificationThread: unknown[] };
+    }>();
+    expect(askRound1Body.round).toBe(1);
+    expect(askRound1Body.retryCount).toBe(0);
+    expect(askRound1Body.task.clarificationThread).toHaveLength(1);
+
+    // Human answers Round 1 with selectedOption + freeText combined reply
+    const reply1 = await api.inject({
+      method: "POST",
+      url: `/workspaces/${owner.workspaceId}/tasks/t-1/decision`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: {
+        selectedOption: "保留平滑兼容",
+        freeText: "并在注释中标明向后兼容",
+        action: "resume",
+        actorName: "林致远",
+      },
+    });
+    expect(reply1.statusCode).toBe(200);
+    const reply1Task = reply1.json<{
+      task: { pendingDecision: unknown; clarificationThread: { humanAnswer: { combinedReply: string } }[] };
+    }>().task;
+    expect(reply1Task.pendingDecision).toBeNull();
+    expect(reply1Task.clarificationThread[0]?.humanAnswer.combinedReply).toContain("保留平滑兼容");
+    expect(reply1Task.clarificationThread[0]?.humanAnswer.combinedReply).toContain("并在注释中标明向后兼容");
+
+    // Re-claim -> verify {{clarification_history}} automatically injected even into custom prompt without placeholder!
+    const claim2 = await api.inject({
+      method: "POST",
+      url: "/agent/v1/tasks/t-1/claim",
+      headers: { authorization: `Bearer ${agent1.token}` },
+      payload: { actorName: "全栈Agent" },
+    });
+    expect(claim2.statusCode).toBe(200);
+    const claim2Body = claim2.json<{
+      leaseToken: string;
+      dispatchBrief: { renderedSystemPrompt: string; clarificationThread: unknown[] };
+    }>();
+    expect(claim2Body.dispatchBrief.clarificationThread).toHaveLength(1);
+    expect(claim2Body.dispatchBrief.renderedSystemPrompt).toContain("保留平滑兼容");
+    expect(claim2Body.dispatchBrief.renderedSystemPrompt).toContain("并在注释中标明向后兼容");
+
+    // Progress to stage 2 (coding), then invoke /ask for Round 2 mid_coding with checkpoint!
+    await api.inject({
+      method: "POST",
+      url: "/agent/v1/tasks/t-1/progress",
+      headers: { authorization: `Bearer ${agent1.token}` },
+      payload: { leaseToken: claim2Body.leaseToken, stage: 2, detail: "已完成 domain 与 storage 修改" },
+    });
+
+    const askRound2 = await api.inject({
+      method: "POST",
+      url: "/agent/v1/tasks/t-1/ask",
+      headers: { authorization: `Bearer ${agent1.token}` },
+      payload: {
+        leaseToken: claim2Body.leaseToken,
+        phase: "mid_coding",
+        question: "MCP 桥接是否需要同时支持 Content-Length 与 NDJSON 两种分帧？",
+        options: ["双分帧自动兼容", "仅 Content-Length"],
+        recommendedIndex: 0,
+        checkpoint: {
+          workBranch: "feat/v031-multi-round",
+          worktreePath: "D:/code/todo-kanban",
+          completedSummary: "已完成领域模型与 Fastify 路由",
+          progressStage: 2,
+        },
+      },
+    });
+    expect(askRound2.statusCode).toBe(200);
+    const askRound2Body = askRound2.json<{ round: number; phase: string; retryCount: number }>();
+    expect(askRound2Body.round).toBe(2);
+    expect(askRound2Body.phase).toBe("mid_coding");
+    expect(askRound2Body.retryCount).toBe(0);
+
+    // Advance clock 30 minutes -> poll Reaper must NOT reap waiting task or increment retryCount!
+    nowRef.current = new Date("2026-12-13T10:35:00.000Z");
+    const pollWaiting = await api.inject({
+      method: "GET",
+      url: "/agent/v1/poll?cursor=0",
+      headers: { authorization: `Bearer ${agent1.token}` },
+    });
+    expect(pollWaiting.statusCode).toBe(200);
+    expect(pollWaiting.json<{ reapedCount: number; claimableTasks: { taskId: string }[] }>().reapedCount).toBe(0);
+    expect(
+      pollWaiting.json<{ claimableTasks: { taskId: string }[] }>().claimableTasks.map((t) => t.taskId),
+    ).not.toContain("t-1");
+
+    // Human answers Round 2 with pure freeText
+    const reply2 = await api.inject({
+      method: "POST",
+      url: `/workspaces/${owner.workspaceId}/tasks/t-1/decision`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: {
+        freeText: "必须双分帧自动兼容，回复与客户端分帧保持一致",
+        action: "resume",
+        actorName: "林致远",
+      },
+    });
+    expect(reply2.statusCode).toBe(200);
+    expect(reply2.json<{ task: { retryCount: number } }>().task.retryCount).toBe(0);
+
+    // Re-claim -> verify BOTH rounds + original workBranch checkpoint are restored intact!
+    const claim3 = await api.inject({
+      method: "POST",
+      url: "/agent/v1/tasks/t-1/claim",
+      headers: { authorization: `Bearer ${agent1.token}` },
+      payload: { actorName: "全栈Agent" },
+    });
+    expect(claim3.statusCode).toBe(200);
+    const claim3Body = claim3.json<{
+      leaseToken: string;
+      task: { retryCount: number };
+      dispatchBrief: {
+        clarificationThread: unknown[];
+        latestCheckpoint: { workBranch: string; completedSummary: string };
+        renderedSystemPrompt: string;
+      };
+    }>();
+    expect(claim3Body.task.retryCount).toBe(0);
+    expect(claim3Body.dispatchBrief.clarificationThread).toHaveLength(2);
+    expect(claim3Body.dispatchBrief.latestCheckpoint.workBranch).toBe("feat/v031-multi-round");
+    expect(claim3Body.dispatchBrief.latestCheckpoint.completedSummary).toBe("已完成领域模型与 Fastify 路由");
+    expect(claim3Body.dispatchBrief.renderedSystemPrompt).toContain("feat/v031-multi-round");
+    expect(claim3Body.dispatchBrief.renderedSystemPrompt).toContain("必须双分帧自动兼容");
+
+    // Round 1 delivery -> human rejects -> re-claim sees {{rejection_history}} -> Round 2 delivery with changesSinceLastReject
+    const del1 = await api.inject({
+      method: "POST",
+      url: "/agent/v1/tasks/t-1/deliver",
+      headers: { authorization: `Bearer ${agent1.token}` },
+      payload: {
+        leaseToken: claim3Body.leaseToken,
+        summary: "第 1 版完成多轮问答与检查点",
+        branch: "feat/v031-multi-round",
+        commitSha: "111aaaa",
+        verifyExitCode: 0,
+      },
+    });
+    expect(del1.statusCode).toBe(200);
+    expect(del1.json<{ round: number }>().round).toBe(1);
+
+    const rej1 = await api.inject({
+      method: "POST",
+      url: `/workspaces/${owner.workspaceId}/tasks/t-1/review`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: {
+        decision: "reject",
+        reason: "抽屉折叠历史记录需默认收起以保首屏高度",
+        promoteToRule: false,
+        reviewerName: "林致远",
+      },
+    });
+    expect(rej1.statusCode).toBe(200);
+
+    const claim4 = await api.inject({
+      method: "POST",
+      url: "/agent/v1/tasks/t-1/claim",
+      headers: { authorization: `Bearer ${agent1.token}` },
+      payload: { actorName: "全栈Agent" },
+    });
+    expect(claim4.statusCode).toBe(200);
+    const claim4Body = claim4.json<{
+      leaseToken: string;
+      dispatchBrief: { renderedSystemPrompt: string; rejectionHistory: string; deliveryHistory: unknown[] };
+    }>();
+    expect(claim4Body.dispatchBrief.deliveryHistory).toHaveLength(1);
+    expect(claim4Body.dispatchBrief.rejectionHistory).toContain("抽屉折叠历史记录需默认收起");
+    expect(claim4Body.dispatchBrief.renderedSystemPrompt).toContain("抽屉折叠历史记录需默认收起");
+
+    const del2 = await api.inject({
+      method: "POST",
+      url: "/agent/v1/tasks/t-1/deliver",
+      headers: { authorization: `Bearer ${agent1.token}` },
+      payload: {
+        leaseToken: claim4Body.leaseToken,
+        summary: "第 2 版已按批注收起历史记录并补全测试",
+        changesSinceLastReject: "已将前序问答与历史交付改为默认折叠的轻量展开项，首屏零增高",
+        branch: "feat/v031-multi-round",
+        commitSha: "222bbbb",
+        verifyExitCode: 0,
+      },
+    });
+    expect(del2.statusCode).toBe(200);
+    const del2Body = del2.json<{
+      round: number;
+      receipt: { changesSinceLastReject: string; previousRejectReason: string };
+    }>();
+    expect(del2Body.round).toBe(2);
+    expect(del2Body.receipt.changesSinceLastReject).toContain("默认折叠");
+    expect(del2Body.receipt.previousRejectReason).toContain("抽屉折叠历史记录");
+
+    const ctxAfter = await api.inject({
+      method: "GET",
+      url: "/agent/v1/tasks/t-1/context",
+      headers: { authorization: `Bearer ${agent1.token}` },
+    });
+    expect(ctxAfter.json<{ task: { deliveryHistory: unknown[] } }>().task.deliveryHistory).toHaveLength(2);
+
+    const approve = await api.inject({
+      method: "POST",
+      url: `/workspaces/${owner.workspaceId}/tasks/t-1/review`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { decision: "approve", reviewerName: "林致远" },
+    });
+    expect(approve.statusCode).toBe(200);
+    expect(approve.json<{ task: { completed: boolean } }>().task.completed).toBe(true);
+  });
+
+  it("spawns real scripts/fastflow-mcp.mjs stdio server end-to-end (Content-Length & NDJSON) with strict finance isolation", async () => {
+    const nowRef = { current: new Date("2026-12-13T11:00:00.000Z") };
+    const { api, owner, agent1 } = await setupWorkspaceWithAgent(nowRef);
+    const address = await api.listen({ host: "127.0.0.1", port: 0 });
+
+    const mcpScriptPath = path.resolve(process.cwd(), "scripts/fastflow-mcp.mjs");
+    const child = spawn(process.execPath, [mcpScriptPath], {
+      env: {
+        ...process.env,
+        FASTFLOW_API_URL: address,
+        FASTFLOW_AGENT_TOKEN: agent1.token,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    let stdoutBuf = Buffer.alloc(0);
+    const pendingWaiters: Array<{
+      mode: "content-length" | "ndjson";
+      resolve: (val: Record<string, unknown>) => void;
+    }> = [];
+
+    const flushMessages = () => {
+      while (pendingWaiters.length > 0 && stdoutBuf.length > 0) {
+        const waiter = pendingWaiters[0]!;
+        if (waiter.mode === "content-length") {
+          const sep = stdoutBuf.indexOf("\r\n\r\n");
+          if (sep === -1) return;
+          const header = stdoutBuf.subarray(0, sep).toString("utf8");
+          const m = header.match(/content-length:\s*(\d+)/i);
+          if (!m) return;
+          const len = Number(m[1]);
+          const bodyStart = sep + 4;
+          if (stdoutBuf.length < bodyStart + len) return;
+          const jsonStr = stdoutBuf.subarray(bodyStart, bodyStart + len).toString("utf8");
+          stdoutBuf = stdoutBuf.subarray(bodyStart + len);
+          pendingWaiters.shift();
+          waiter.resolve(JSON.parse(jsonStr) as Record<string, unknown>);
+        } else {
+          const nl = stdoutBuf.indexOf(0x0a);
+          if (nl === -1) return;
+          const line = stdoutBuf.subarray(0, nl).toString("utf8").trim();
+          stdoutBuf = stdoutBuf.subarray(nl + 1);
+          if (!line) continue;
+          pendingWaiters.shift();
+          waiter.resolve(JSON.parse(line) as Record<string, unknown>);
+        }
+      }
+    };
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdoutBuf = Buffer.concat([stdoutBuf, chunk]);
+      flushMessages();
+    });
+
+    const rpcCall = (payload: Record<string, unknown>, mode: "content-length" | "ndjson" = "content-length") =>
+      new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`MCP RPC timeout for ${String(payload.method)}`)), 8000);
+        pendingWaiters.push({
+          mode,
+          resolve: (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+        });
+        const raw = JSON.stringify(payload);
+        if (mode === "content-length") {
+          child.stdin.write(`Content-Length: ${Buffer.byteLength(raw, "utf8")}\r\n\r\n${raw}`);
+        } else {
+          child.stdin.write(`${raw}\n`);
+        }
+        flushMessages();
+      });
+
+    try {
+      // 1. Initialize & list tools using Content-Length framing
+      const initRes = await rpcCall({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "vitest", version: "1.0" } },
+      });
+      expect((initRes.result as { serverInfo: { name: string; version: string } }).serverInfo).toEqual({
+        name: "fastflow-mcp",
+        version: "0.3.1",
+      });
+
+      // Send notification (no response expected)
+      const notif = JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" });
+      child.stdin.write(`Content-Length: ${Buffer.byteLength(notif, "utf8")}\r\n\r\n${notif}`);
+
+      const listRes = await rpcCall({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+      const tools = (listRes.result as { tools: { name: string }[] }).tools;
+      expect(tools.map((t) => t.name)).toEqual([
+        "fastflow_poll_tasks",
+        "fastflow_claim_task",
+        "fastflow_preflight_handshake",
+        "fastflow_ask_human",
+        "fastflow_report_progress",
+        "fastflow_submit_delivery",
+      ]);
+
+      // 2. Poll via NDJSON framing (verifying dual framing in the same process!)
+      const pollRes = await rpcCall(
+        {
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "fastflow_poll_tasks", arguments: { cursor: 0 } },
+        },
+        "ndjson",
+      );
+      const pollData = JSON.parse((pollRes.result as { content: { text: string }[] }).content[0]?.text ?? "{}") as {
+        claimableTasks: { taskId: string }[];
+      };
+      expect(pollData.claimableTasks.map((t) => t.taskId)).toContain("t-1");
+
+      // 3. Claim -> verifies finance isolation (no monthlyBudget, no apiKey)
+      const claimRes1 = await rpcCall({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "fastflow_claim_task", arguments: { taskId: "t-1", actorName: "MCP全栈Agent" } },
+      });
+      const claimText1 = (claimRes1.result as { content: { text: string }[] }).content[0]?.text ?? "";
+      expect(claimText1).not.toContain("88888");
+      expect(claimText1).not.toContain("monthlyBudget");
+      expect(claimText1).not.toContain("sk-secret-do-not-leak");
+      const claimData1 = JSON.parse(claimText1) as { leaseToken: string };
+
+      // 4. Mid-coding ask_human with checkpoint
+      const askRes = await rpcCall({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: {
+          name: "fastflow_ask_human",
+          arguments: {
+            taskId: "t-1",
+            leaseToken: claimData1.leaseToken,
+            phase: "mid_coding",
+            question: "MCP 直连是否默认监听 18787？",
+            options: ["默认 18787", "自定义环境变量"],
+            checkpoint: { workBranch: "feat/mcp-bridge", completedSummary: "已通过 tools/list", progressStage: 2 },
+          },
+        },
+      });
+      const askData = JSON.parse((askRes.result as { content: { text: string }[] }).content[0]?.text ?? "{}") as {
+        round: number;
+        retryCount: number;
+      };
+      expect(askData.round).toBe(1);
+      expect(askData.retryCount).toBe(0);
+
+      // 5. Simulate human reply via Fastify human endpoint
+      const humanReply = await api.inject({
+        method: "POST",
+        url: `/workspaces/${owner.workspaceId}/tasks/t-1/decision`,
+        headers: { authorization: `Bearer ${owner.token}` },
+        payload: { selectedOption: "默认 18787", freeText: "支持 FASTFLOW_API_URL 覆盖", actorName: "林致远" },
+      });
+      expect(humanReply.statusCode).toBe(200);
+
+      // 6. Re-claim via MCP -> verify checkpoint & human answer are restored
+      const claimRes2 = await rpcCall({
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: { name: "fastflow_claim_task", arguments: { taskId: "t-1", actorName: "MCP全栈Agent" } },
+      });
+      const claimData2 = JSON.parse((claimRes2.result as { content: { text: string }[] }).content[0]?.text ?? "{}") as {
+        leaseToken: string;
+        dispatchBrief: { latestCheckpoint: { workBranch: string }; renderedSystemPrompt: string };
+      };
+      expect(claimData2.dispatchBrief.latestCheckpoint.workBranch).toBe("feat/mcp-bridge");
+      expect(claimData2.dispatchBrief.renderedSystemPrompt).toContain("支持 FASTFLOW_API_URL 覆盖");
+
+      // 7. Report progress & submit delivery via MCP
+      const progRes = await rpcCall({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: {
+          name: "fastflow_report_progress",
+          arguments: { taskId: "t-1", leaseToken: claimData2.leaseToken, stage: 3, detail: "执行门禁验证" },
+        },
+      });
+      expect((progRes.result as { isError: boolean }).isError).toBe(false);
+
+      const delRes = await rpcCall({
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: {
+          name: "fastflow_submit_delivery",
+          arguments: {
+            taskId: "t-1",
+            leaseToken: claimData2.leaseToken,
+            summary: "MCP 端到端闭环交付",
+            changesSinceLastReject: "已补齐双分帧校验",
+            branch: "feat/mcp-bridge",
+            verifyExitCode: 0,
+          },
+        },
+      });
+      const delData = JSON.parse((delRes.result as { content: { text: string }[] }).content[0]?.text ?? "{}") as {
+        ok: boolean;
+        round: number;
+        nextColumn: string;
+      };
+      expect(delData.ok).toBe(true);
+      expect(delData.round).toBe(1);
+      expect(delData.nextColumn).toBe("review");
+
+      // 8. Verify the same ff_ag_ token is still strictly blocked from finance/sync endpoints
+      const financeBlocked = await fetch(`${address}/sync/pull?workspaceId=${owner.workspaceId}`, {
+        headers: { authorization: `Bearer ${agent1.token}` },
+      });
+      expect(financeBlocked.status).toBe(403);
+    } finally {
+      child.stdin.end();
+      child.kill();
+    }
   });
 });

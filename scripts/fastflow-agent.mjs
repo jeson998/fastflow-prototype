@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* global URLSearchParams, fetch, process */
 /**
- * FastFlow v0.3.0 Zero-Dependency Agent CLI (`fastflow-agent.mjs`)
+ * FastFlow v0.3.1 Zero-Dependency Agent CLI (`fastflow-agent.mjs`)
  * Usage:
  *   node scripts/fastflow-agent.mjs <command> [taskId|projectId] [options]
  *
@@ -10,17 +10,17 @@
  *   poll [--cursor <n>] [--project <id>]
  *   context <taskId>
  *   claim <taskId> [--lease <sec>] [--actor-name <name>] [--session <ref>]
- *   preflight <taskId> --lease-token <tok> --mode <ack_plan|request_reassign|ask_human> [--summary ...] [--question ...] [--option ...]
+ *   preflight <taskId> --lease-token <tok> --mode <ack_plan|request_reassign|ask_human> [--summary ...] [--question ...] [--option ...] [--options "A|B"] [--recommended <n>]
  *   progress <taskId> --lease-token <tok> [--stage <1..5>] [--label ...] [--detail ...]
  *   heartbeat <taskId> --lease-token <tok> [--stage <1..5>]
- *   ask <taskId> --lease-token <tok> --question <text> [--option <text> ...]
- *   deliver <taskId> --lease-token <tok> --summary <text> [--outcome <delivered|gate_failed>] [--commit <sha>] [--branch <name>] [--verify-cmd <cmd>] [--verify-exit <n>] [--reviewer-model <id>] [--reviewer-verdict <approved|changes_requested|skipped>]
+ *   ask <taskId> --lease-token <tok> --question <text> [--options "A|B"] [--option <text> ...] [--recommended <n>] [--context <text>] [--phase <preflight|mid_coding>] [--branch <name>] [--worktree-path <path>] [--checkpoint-summary <text>] [--progress-stage <1..5>]
+ *   deliver <taskId> --lease-token <tok> --summary <text> [--changes-since-reject <text>] [--outcome <delivered|gate_failed>] [--commit <sha>] [--branch <name>] [--verify-cmd <cmd>] [--verify-exit <n>] [--reviewer-model <id>] [--reviewer-verdict <approved|changes_requested|skipped>]
  *   release <taskId> --lease-token <tok> [--reason <text>]
  *   rules <projectId>
  *
  * Environment / Global Flags:
- *   --url / FASTFLOW_ENDPOINT / FASTFLOW_URL   (default: http://127.0.0.1:18787)
- *   --token / FASTFLOW_AGENT_TOKEN             (required: ff_ag_...)
+ *   --url / FASTFLOW_API_URL / FASTFLOW_ENDPOINT / FASTFLOW_URL   (default: http://127.0.0.1:18787)
+ *   --token / FASTFLOW_AGENT_TOKEN                                (required: ff_ag_...)
  */
 
 function parseArgs(argv) {
@@ -86,7 +86,7 @@ async function main() {
   if (!command || command === "help" || flags.help) {
     process.stdout.write(
       [
-        "FastFlow v0.3.0 Agent CLI (zero-dependency)",
+        "FastFlow v0.3.1 Agent CLI (zero-dependency)",
         "Usage: node scripts/fastflow-agent.mjs <health|poll|context|claim|preflight|progress|heartbeat|ask|deliver|release|rules> [id] [options]",
         "Flags: --url <http://127.0.0.1:18787> --token <ff_ag_...>",
       ].join("\n") + "\n",
@@ -95,7 +95,11 @@ async function main() {
   }
 
   const baseUrl = String(
-    flags.url ?? process.env.FASTFLOW_ENDPOINT ?? process.env.FASTFLOW_URL ?? "http://127.0.0.1:18787",
+    flags.url ??
+      process.env.FASTFLOW_API_URL ??
+      process.env.FASTFLOW_ENDPOINT ??
+      process.env.FASTFLOW_URL ??
+      "http://127.0.0.1:18787",
   );
   const token = String(flags.token ?? process.env.FASTFLOW_AGENT_TOKEN ?? process.env.FASTFLOW_TOKEN ?? "").trim();
   if (!token) {
@@ -123,8 +127,16 @@ async function main() {
         ...(flags["actor-name"] ? { actorName: String(flags["actor-name"]) } : {}),
         ...(flags.session ? { sessionRef: String(flags.session) } : {}),
       });
-    case "preflight":
+    case "preflight": {
       if (!targetId) throw new Error("preflight requires <taskId>");
+      const pipedOptions =
+        typeof flags.options === "string"
+          ? flags.options
+              .split("|")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [];
+      const mergedOptions = [...(multi.option ?? []), ...pipedOptions];
       return requestJson(baseUrl, token, "POST", `/agent/v1/tasks/${encodeURIComponent(targetId)}/preflight`, {
         leaseToken: String(flags["lease-token"] ?? ""),
         mode: String(flags.mode ?? "ack_plan"),
@@ -133,8 +145,11 @@ async function main() {
         ...(flags["suggested-stage"] ? { suggestedStageSlot: String(flags["suggested-stage"]) } : {}),
         ...(flags.reason ? { reason: String(flags.reason) } : {}),
         ...(flags.question ? { question: String(flags.question) } : {}),
-        ...(multi.option ? { options: multi.option } : {}),
+        ...(mergedOptions.length > 0 ? { options: mergedOptions } : {}),
+        ...(flags.recommended !== undefined ? { recommendedIndex: Number(flags.recommended) } : {}),
+        ...(flags.context ? { context: String(flags.context) } : {}),
       });
+    }
     case "progress":
     case "heartbeat":
       if (!targetId) throw new Error(`${command} requires <taskId>`);
@@ -145,19 +160,44 @@ async function main() {
         ...(flags.detail ? { detail: String(flags.detail) } : {}),
         ...(flags.extend ? { extendSeconds: Number(flags.extend) } : {}),
       });
-    case "ask":
+    case "ask": {
       if (!targetId) throw new Error("ask requires <taskId>");
+      const pipedOptions =
+        typeof flags.options === "string"
+          ? flags.options
+              .split("|")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [];
+      const mergedOptions = [...(multi.option ?? []), ...pipedOptions];
+      const hasCheckpoint = Boolean(
+        flags.branch || flags["worktree-path"] || flags["checkpoint-summary"] || flags["progress-stage"],
+      );
+      const checkpoint = hasCheckpoint
+        ? {
+            ...(flags.branch ? { workBranch: String(flags.branch) } : {}),
+            ...(flags["worktree-path"] ? { worktreePath: String(flags["worktree-path"]) } : {}),
+            ...(flags["checkpoint-summary"] ? { completedSummary: String(flags["checkpoint-summary"]) } : {}),
+            ...(flags["progress-stage"] ? { progressStage: Number(flags["progress-stage"]) } : {}),
+          }
+        : undefined;
       return requestJson(baseUrl, token, "POST", `/agent/v1/tasks/${encodeURIComponent(targetId)}/ask`, {
         leaseToken: String(flags["lease-token"] ?? ""),
         question: String(flags.question ?? ""),
-        options: multi.option ?? [],
+        options: mergedOptions,
+        ...(flags.recommended !== undefined ? { recommendedIndex: Number(flags.recommended) } : {}),
+        ...(flags.context ? { context: String(flags.context) } : {}),
+        ...(flags.phase ? { phase: String(flags.phase) } : {}),
+        ...(checkpoint ? { checkpoint } : {}),
       });
+    }
     case "deliver":
       if (!targetId) throw new Error("deliver requires <taskId>");
       return requestJson(baseUrl, token, "POST", `/agent/v1/tasks/${encodeURIComponent(targetId)}/deliver`, {
         leaseToken: String(flags["lease-token"] ?? ""),
         outcome: String(flags.outcome ?? "delivered"),
         summary: String(flags.summary ?? "已完成交付"),
+        ...(flags["changes-since-reject"] ? { changesSinceLastReject: String(flags["changes-since-reject"]) } : {}),
         ...(flags.commit ? { commitSha: String(flags.commit) } : {}),
         ...(flags.branch ? { branch: String(flags.branch) } : {}),
         ...(flags.pr ? { prUrl: String(flags.pr) } : {}),

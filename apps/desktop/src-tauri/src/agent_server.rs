@@ -528,6 +528,137 @@ fn is_task_blocked(task: &Value, all_tasks: &[Value]) -> bool {
         .any(|dep| !completed.contains(dep))
 }
 
+fn get_latest_checkpoint(task: &Value) -> Value {
+    if let Some(cp) = task.get("latestCheckpoint") {
+        if cp.is_object()
+            && (cp.get("workBranch").and_then(Value::as_str).is_some()
+                || cp.get("worktreePath").and_then(Value::as_str).is_some()
+                || cp.get("completedSummary").and_then(Value::as_str).is_some()
+                || cp.get("progressStage").and_then(Value::as_i64).is_some())
+        {
+            return cp.clone();
+        }
+    }
+    if let Some(thread) = task.get("clarificationThread").and_then(Value::as_array) {
+        for item in thread.iter().rev() {
+            if let Some(cp) = item.get("checkpoint") {
+                if cp.is_object()
+                    && (cp.get("workBranch").and_then(Value::as_str).is_some()
+                        || cp.get("worktreePath").and_then(Value::as_str).is_some()
+                        || cp.get("completedSummary").and_then(Value::as_str).is_some()
+                        || cp.get("progressStage").and_then(Value::as_i64).is_some())
+                {
+                    return cp.clone();
+                }
+            }
+        }
+    }
+    Value::Null
+}
+
+fn format_clarification_history(task: &Value, latest_checkpoint: &Value) -> String {
+    let mut lines = Vec::new();
+    if let Some(thread) = task.get("clarificationThread").and_then(Value::as_array) {
+        for item in thread {
+            let round = item.get("round").and_then(Value::as_i64).unwrap_or(1);
+            let phase_label = if item.get("phase").and_then(Value::as_str) == Some("mid_coding") {
+                "写码中途"
+            } else {
+                "探路阶段"
+            };
+            let actor = item.get("actorName").and_then(Value::as_str).unwrap_or("Agent");
+            let question = item.get("question").and_then(Value::as_str).unwrap_or("");
+            let mut cp_bits = Vec::new();
+            if let Some(cp) = item.get("checkpoint").and_then(Value::as_object) {
+                if let Some(branch) = cp.get("workBranch").and_then(Value::as_str) {
+                    cp_bits.push(format!("分支 {branch}"));
+                }
+                if let Some(st) = cp.get("progressStage").and_then(Value::as_i64) {
+                    cp_bits.push(format!("阶段{st}"));
+                }
+                if let Some(sum) = cp.get("completedSummary").and_then(Value::as_str) {
+                    cp_bits.push(format!("已完成: {sum}"));
+                }
+            }
+            let cp_note = if cp_bits.is_empty() {
+                String::new()
+            } else {
+                format!("（检查点：{}）", cp_bits.join(" · "))
+            };
+            let answer_part = if let Some(ans) = item.get("humanAnswer").and_then(Value::as_object) {
+                let by = ans.get("answeredBy").and_then(Value::as_str).unwrap_or("负责人");
+                let reply = ans.get("combinedReply").and_then(Value::as_str).unwrap_or("");
+                format!(" -> 人类拍板回复({by}): {reply}")
+            } else {
+                " -> [等待人类回复]".to_string()
+            };
+            lines.push(format!(
+                "[第{round}轮 · {phase_label}] {actor}提问: {question}{cp_note}{answer_part}"
+            ));
+        }
+    }
+    if let Some(cp) = latest_checkpoint.as_object() {
+        let mut details = Vec::new();
+        if let Some(branch) = cp.get("workBranch").and_then(Value::as_str) {
+            details.push(format!("分支={branch}"));
+        }
+        if let Some(wt) = cp.get("worktreePath").and_then(Value::as_str) {
+            details.push(format!("工作树={wt}"));
+        }
+        if let Some(st) = cp.get("progressStage").and_then(Value::as_i64) {
+            details.push(format!("阶段={st}({})", pulse_label(st)));
+        }
+        if let Some(sum) = cp.get("completedSummary").and_then(Value::as_str) {
+            details.push(format!("已完成={sum}"));
+        }
+        if !details.is_empty() {
+            lines.push(format!("[最新挂起检查点] {}", details.join(" | ")));
+        }
+    }
+    lines.join("\n")
+}
+
+fn format_rejection_history(task: &Value) -> String {
+    let mut lines = Vec::new();
+    let receipts = task.get("deliveryHistory").and_then(Value::as_array);
+    let feedbacks = task.get("reviewFeedbackHistory").and_then(Value::as_array);
+
+    if let Some(recs) = receipts {
+        if !recs.is_empty() {
+            for (idx, r) in recs.iter().enumerate() {
+                let round = r.get("round").and_then(Value::as_i64).unwrap_or((idx + 1) as i64);
+                let summary = r.get("summary").and_then(Value::as_str).unwrap_or("");
+                let delta_note = r
+                    .get("changesSinceLastReject")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| format!(" | 本轮增量修改: {s}"))
+                    .unwrap_or_default();
+                let fb = feedbacks
+                    .and_then(|list| list.get(idx))
+                    .or_else(|| if idx + 1 == recs.len() { task.get("lastFeedback") } else { None });
+                let fb_note = fb
+                    .and_then(Value::as_object)
+                    .map(|f| {
+                        let by = f.get("reviewerName").and_then(Value::as_str).unwrap_or("负责人");
+                        let reason = f.get("reason").and_then(Value::as_str).unwrap_or("");
+                        format!(" -> 人类打回({by}): {reason}")
+                    })
+                    .unwrap_or_default();
+                lines.push(format!("[第{round}版交付] {summary}{delta_note}{fb_note}"));
+            }
+            return lines.join("\n");
+        }
+    }
+    if let Some(fb) = task.get("lastFeedback").and_then(Value::as_object) {
+        let round = fb.get("round").and_then(Value::as_i64).unwrap_or(1);
+        let by = fb.get("reviewerName").and_then(Value::as_str).unwrap_or("负责人");
+        let reason = fb.get("reason").and_then(Value::as_str).unwrap_or("");
+        lines.push(format!("[第{round}轮打回] {by}: {reason}"));
+    }
+    lines.join("\n")
+}
+
 fn render_template(template: &str, vars: &HashMap<&str, String>, addendum: Option<&str>) -> String {
     let mut output = template.to_string();
     for (k, v) in vars {
@@ -537,6 +668,20 @@ fn render_template(template: &str, vars: &HashMap<&str, String>, addendum: Optio
         let trimmed = extra.trim();
         if !trimmed.is_empty() && !template.contains("{{project_prompt_addendum}}") {
             output.push_str("\n\n[项目补充提示词]\n");
+            output.push_str(trimmed);
+        }
+    }
+    if let Some(clr) = vars.get("clarification_history") {
+        let trimmed = clr.trim();
+        if !trimmed.is_empty() && !template.contains("{{clarification_history}}") {
+            output.push_str("\n\n[多轮沟通问答与中途检查点]\n");
+            output.push_str(trimmed);
+        }
+    }
+    if let Some(rej) = vars.get("rejection_history") {
+        let trimmed = rej.trim();
+        if !trimmed.is_empty() && !template.contains("{{rejection_history}}") {
+            output.push_str("\n\n[历史交付与打回批注]\n");
             output.push_str(trimmed);
         }
     }
@@ -675,7 +820,9 @@ pub fn reap_expired_leases_in_db(conn: &Connection, now_iso: &str) -> usize {
     for (task_id, holder_name) in expired {
         let _ = conn.execute("DELETE FROM fastflow_task_leases WHERE task_id = ?1", params![task_id]);
         if let Some(mut task) = load_entity_by_id(conn, "task", &task_id) {
-            if task.get("completed").and_then(Value::as_bool).unwrap_or(false) {
+            if task.get("completed").and_then(Value::as_bool).unwrap_or(false)
+                || task.get("executionState").and_then(Value::as_str) == Some("needs_decision")
+            {
                 continue;
             }
             let retry_count = task.get("retryCount").and_then(Value::as_i64).unwrap_or(0) + 1;
@@ -1008,11 +1155,336 @@ pub fn handle_http_request(
         );
     }
 
-    // Parse /agent/v1/tasks/:id/<action>
+    // Parse /agent/v1/projects/:id/rules
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    if method == "GET" && segments.len() == 5 && segments[0] == "agent" && segments[1] == "v1" && segments[2] == "projects" && segments[4] == "rules" {
+        let proj_id = segments[3];
+        if !project_allowed(&agent, Some(proj_id)) {
+            return (403, "Forbidden", json!({ "code": "PROJECT_SCOPE_DENIED", "error": "无权访问该项目规范" }), None);
+        }
+        let mut rules = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id, content, created_by, status, version, created_at, updated_at FROM fastflow_project_rules WHERE project_id = ?1 AND status <> 'archived'",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![proj_id], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "projectId": proj_id,
+                    "content": r.get::<_, String>(1)?,
+                    "createdBy": r.get::<_, String>(2)?,
+                    "status": r.get::<_, String>(3)?,
+                    "version": r.get::<_, i64>(4)?,
+                    "createdAt": r.get::<_, String>(5)?,
+                    "updatedAt": r.get::<_, String>(6)?
+                }))
+            }) {
+                for row in rows.flatten() {
+                    rules.push(row);
+                }
+            }
+        }
+        return (200, "OK", json!({ "projectId": proj_id, "rules": rules }), None);
+    }
+
+    // Parse /agent/v1/tasks/:id/<action>
     if segments.len() == 5 && segments[0] == "agent" && segments[1] == "v1" && segments[2] == "tasks" {
         let task_id = segments[3];
         let action = segments[4];
+
+        let build_dispatch_brief = |task_val: &Value, pid_opt: Option<&str>, retry_cnt: i64| -> Value {
+            let safe_project = pid_opt
+                .and_then(|id| load_entity_by_id(conn, "project", id))
+                .map(|p| sanitize_project_json(&p));
+            let stage_configs = load_stage_configs(conn);
+            let stage_slot = task_val
+                .get("stageSlot")
+                .and_then(Value::as_str)
+                .unwrap_or("core_build")
+                .to_string();
+            let assigned_model = resolve_assigned_model(&stage_configs, &stage_slot, retry_cnt, None);
+            let coding_model_id = assigned_model
+                .get("modelId")
+                .and_then(Value::as_str)
+                .unwrap_or("claude-sonnet-4-6");
+            let cross_review_model = resolve_assigned_model(&stage_configs, "cross_review", 0, Some(coding_model_id));
+
+            let mut rules = Vec::new();
+            if let Some(proj_id) = pid_opt {
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT id, content, created_by FROM fastflow_project_rules WHERE project_id = ?1 AND status <> 'archived'",
+                ) {
+                    if let Ok(rows) = stmt.query_map(params![proj_id], |r| {
+                        Ok(json!({
+                            "id": r.get::<_, String>(0)?,
+                            "content": r.get::<_, String>(1)?,
+                            "createdBy": r.get::<_, String>(2)?
+                        }))
+                    }) {
+                        for row in rows.flatten() {
+                            rules.push(row);
+                        }
+                    }
+                }
+            }
+            let rules_text = if rules.is_empty() {
+                "（暂无历史项目规范）".to_string()
+            } else {
+                rules
+                    .iter()
+                    .filter_map(|r| r.get("content").and_then(Value::as_str))
+                    .map(|c| format!("- {c}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+
+            let latest_cp = get_latest_checkpoint(task_val);
+            let clarification_history = format_clarification_history(task_val, &latest_cp);
+            let rejection_history = format_rejection_history(task_val);
+            let addendum = safe_project
+                .as_ref()
+                .and_then(|p| p.get("promptAddendum"))
+                .and_then(Value::as_str);
+
+            let mut vars = HashMap::new();
+            vars.insert(
+                "project_name",
+                safe_project
+                    .as_ref()
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("默认项目")
+                    .to_string(),
+            );
+            vars.insert(
+                "repo_path",
+                safe_project
+                    .as_ref()
+                    .and_then(|p| p.get("repoPath"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            );
+            vars.insert(
+                "verify_command",
+                task_val
+                    .get("verifyCommandOverride")
+                    .and_then(Value::as_str)
+                    .or_else(|| safe_project.as_ref().and_then(|p| p.get("verifyCommand")).and_then(Value::as_str))
+                    .unwrap_or("npm run typecheck && npm run test")
+                    .to_string(),
+            );
+            vars.insert(
+                "task_title",
+                task_val.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+            );
+            vars.insert(
+                "acceptance_criteria",
+                task_val
+                    .get("acceptanceCriteria")
+                    .and_then(Value::as_str)
+                    .unwrap_or("完成任务并通过门禁验证")
+                    .to_string(),
+            );
+            vars.insert("project_rules", rules_text);
+            vars.insert("project_prompt_addendum", addendum.unwrap_or("").to_string());
+            vars.insert("clarification_history", clarification_history.clone());
+            vars.insert("rejection_history", rejection_history.clone());
+
+            let eff_stage = assigned_model
+                .get("effectiveStageKey")
+                .and_then(Value::as_str)
+                .unwrap_or("core_build");
+            let sys_tpl = stage_configs
+                .get(eff_stage)
+                .and_then(|v| v.get("systemPromptTemplate"))
+                .and_then(Value::as_str)
+                .unwrap_or("你是 FastFlow 研发 Agent，项目：{{project_name}}，任务：{{task_title}}，规范：{{project_rules}}");
+            let brief_tpl = stage_configs
+                .get(eff_stage)
+                .and_then(|v| v.get("taskBriefTemplate"))
+                .and_then(Value::as_str)
+                .unwrap_or("任务：{{task_title}}\n验收标准：{{acceptance_criteria}}");
+            let rendered_system_prompt = render_template(sys_tpl, &vars, addendum);
+            let rendered_task_brief = render_template(brief_tpl, &vars, None);
+
+            json!({
+                "project": safe_project,
+                "projectRules": rules,
+                "clarificationThread": task_val.get("clarificationThread").cloned().unwrap_or_else(|| json!([])),
+                "latestCheckpoint": latest_cp,
+                "deliveryHistory": task_val.get("deliveryHistory").cloned().unwrap_or_else(|| json!([])),
+                "lastFeedback": task_val.get("lastFeedback").cloned().unwrap_or(Value::Null),
+                "clarificationHistory": clarification_history,
+                "rejectionHistory": rejection_history,
+                "renderedSystemPrompt": rendered_system_prompt,
+                "renderedTaskBrief": rendered_task_brief,
+                "assignedModel": assigned_model,
+                "crossReviewModel": cross_review_model
+            })
+        };
+
+        let apply_clarification_ask = |task_val: &mut Value,
+                                       holder_name: &str,
+                                       forced_phase: Option<&str>,
+                                       payload: &Value|
+         -> (String, i64, String, Value) {
+            let _ = conn.execute("DELETE FROM fastflow_task_leases WHERE task_id = ?1", params![task_id]);
+            let decision_id = generate_random_hex("dec_", 16);
+            let question = payload
+                .get("question")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("存在业务歧义请拍板")
+                .trim()
+                .to_string();
+            let options = payload.get("options").cloned().unwrap_or_else(|| json!([]));
+            let recommended = payload.get("recommendedIndex").cloned().unwrap_or(Value::Null);
+            let context = payload.get("context").cloned().unwrap_or(Value::Null);
+            let current_stage = task_val
+                .get("progressPulse")
+                .and_then(|p| p.get("stage"))
+                .and_then(Value::as_i64)
+                .unwrap_or(1);
+            let exec_state = task_val.get("executionState").and_then(Value::as_str).unwrap_or("claimed");
+            let phase = forced_phase
+                .or_else(|| payload.get("phase").and_then(Value::as_str))
+                .unwrap_or_else(|| {
+                    if payload.get("checkpoint").map_or(false, Value::is_object)
+                        || current_stage >= 2
+                        || matches!(exec_state, "coding" | "verifying" | "cross_reviewing")
+                    {
+                        "mid_coding"
+                    } else {
+                        "preflight"
+                    }
+                })
+                .to_string();
+
+            let normalized_cp = if let Some(cp) = payload.get("checkpoint").and_then(Value::as_object) {
+                let wb = cp
+                    .get("workBranch")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| task_val.get("workBranch").and_then(Value::as_str).map(|s| s.to_string()));
+                let wt = cp
+                    .get("worktreePath")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let sum = cp
+                    .get("completedSummary")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let st = cp.get("progressStage").and_then(Value::as_i64).or(Some(current_stage));
+                if wb.is_some() || wt.is_some() || sum.is_some() || st.is_some() {
+                    json!({
+                        "workBranch": wb,
+                        "worktreePath": wt,
+                        "completedSummary": sum,
+                        "progressStage": st,
+                        "savedAt": now_iso
+                    })
+                } else {
+                    Value::Null
+                }
+            } else {
+                Value::Null
+            };
+
+            let mut thread = task_val
+                .get("clarificationThread")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let round = (thread.len() as i64) + 1;
+            let round_entry = json!({
+                "id": decision_id,
+                "round": round,
+                "phase": phase,
+                "actorId": agent.agent_id,
+                "actorName": holder_name,
+                "question": question,
+                "options": options,
+                "recommendedIndex": recommended,
+                "context": context,
+                "checkpoint": normalized_cp,
+                "askedAt": now_iso,
+                "humanAnswer": Value::Null
+            });
+            thread.push(round_entry);
+
+            let next_ver = task_val.get("version").and_then(Value::as_i64).unwrap_or(1) + 1;
+            let existing_retry = task_val.get("retryCount").and_then(Value::as_i64).unwrap_or(0);
+            if let Some(obj) = task_val.as_object_mut() {
+                obj.insert("executionState".into(), json!("needs_decision"));
+                obj.insert("claimLease".into(), Value::Null);
+                obj.insert("retryCount".into(), json!(existing_retry));
+                obj.insert("clarificationThread".into(), Value::Array(thread));
+                if !normalized_cp.is_null() {
+                    obj.insert("latestCheckpoint".into(), normalized_cp.clone());
+                    if let Some(wb) = normalized_cp.get("workBranch").and_then(Value::as_str) {
+                        obj.insert("workBranch".into(), json!(wb));
+                    }
+                }
+                obj.insert(
+                    "pendingDecision".into(),
+                    json!({
+                        "id": decision_id,
+                        "round": round,
+                        "phase": phase,
+                        "kind": "clarification",
+                        "question": question,
+                        "options": options,
+                        "recommendedIndex": recommended,
+                        "context": context,
+                        "checkpoint": normalized_cp,
+                        "createdAt": now_iso
+                    }),
+                );
+                obj.insert("version".into(), json!(next_ver));
+                obj.insert("updatedAt".into(), json!(now_iso));
+            }
+            let _ = save_task_and_enqueue_outbox(conn, task_val, &now_iso);
+            let pid = task_val.get("projectId").and_then(Value::as_str);
+            let branch_badge = normalized_cp
+                .get("workBranch")
+                .and_then(Value::as_str)
+                .map(|b| format!(" · 分支 {b}"))
+                .unwrap_or_default();
+            let audit_summary = if phase == "mid_coding" {
+                format!("第 {round} 轮追问（写码中途挂起{branch_badge}）：{question}")
+            } else {
+                format!("第 {round} 轮探路提问：{question}")
+            };
+            append_audit_event(
+                conn,
+                task_id,
+                pid,
+                "decision_requested",
+                &agent.agent_id,
+                holder_name,
+                "agent",
+                &audit_summary,
+                json!({ "decisionId": decision_id, "round": round, "phase": phase, "checkpoint": normalized_cp }),
+                &now_iso,
+            );
+            (decision_id, round, phase, normalized_cp)
+        };
+
+        if method == "GET" && action == "context" {
+            let Some(task) = load_entity_by_id(conn, "task", task_id) else {
+                return (404, "Not Found", json!({ "code": "TASK_NOT_FOUND", "error": "任务不存在" }), None);
+            };
+            let pid = task.get("projectId").and_then(Value::as_str);
+            if !project_allowed(&agent, pid) {
+                return (403, "Forbidden", json!({ "code": "PROJECT_SCOPE_DENIED", "error": "无权访问" }), None);
+            }
+            let retry_count = task.get("retryCount").and_then(Value::as_i64).unwrap_or(0);
+            let brief = build_dispatch_brief(&task, pid, retry_count);
+            return (200, "OK", json!({ "task": task, "dispatchBrief": brief }), None);
+        }
 
         if method == "POST" && action == "claim" {
             reap_expired_leases_in_db(conn, &now_iso);
@@ -1023,6 +1495,9 @@ pub fn handle_http_request(
             if !project_allowed(&agent, pid.as_deref()) {
                 return (403, "Forbidden", json!({ "code": "PROJECT_SCOPE_DENIED", "error": "无权认领" }), None);
             }
+            if task.get("completed").and_then(Value::as_bool).unwrap_or(false) {
+                return (409, "Conflict", json!({ "code": "TASK_ALREADY_COMPLETED", "error": "任务已完成" }), None);
+            }
             let retry_count = task.get("retryCount").and_then(Value::as_i64).unwrap_or(0);
             let max_retries = task.get("maxRetries").and_then(Value::as_i64).unwrap_or(DEFAULT_MAX_RETRIES);
             if retry_count >= max_retries {
@@ -1030,6 +1505,14 @@ pub fn handle_http_request(
                     423,
                     "Locked",
                     json!({ "code": "CIRCUIT_BROKEN", "error": "任务已熔断，需人类拍板解锁" }),
+                    None,
+                );
+            }
+            if task.get("executionState").and_then(Value::as_str) == Some("needs_decision") {
+                return (
+                    423,
+                    "Locked",
+                    json!({ "code": "AWAITING_DECISION", "error": "任务正在等待人类拍板回复" }),
                     None,
                 );
             }
@@ -1091,97 +1574,13 @@ pub fn handle_http_request(
                 }
             }
 
-            let stage_configs = load_stage_configs(conn);
-            let stage_slot = task
-                .get("stageSlot")
-                .and_then(Value::as_str)
-                .unwrap_or("core_build")
-                .to_string();
-            let assigned_model = resolve_assigned_model(&stage_configs, &stage_slot, retry_count, None);
+            let dispatch_brief = build_dispatch_brief(&task, pid.as_deref(), retry_count);
+            let assigned_model = dispatch_brief.get("assignedModel").cloned().unwrap_or_else(|| json!({}));
             let coding_model_id = assigned_model
                 .get("modelId")
                 .and_then(Value::as_str)
-                .unwrap_or("claude-sonnet-4-6");
-            let cross_review_model = resolve_assigned_model(&stage_configs, "cross_review", 0, Some(coding_model_id));
-
-            let mut rules = Vec::new();
-            if let Some(ref proj_id) = pid {
-                if let Ok(mut stmt) = conn.prepare(
-                    "SELECT id, content, created_by FROM fastflow_project_rules WHERE project_id = ?1 AND status <> 'archived'",
-                ) {
-                    if let Ok(rows) = stmt.query_map(params![proj_id], |r| {
-                        Ok(json!({
-                            "id": r.get::<_, String>(0)?,
-                            "content": r.get::<_, String>(1)?,
-                            "createdBy": r.get::<_, String>(2)?
-                        }))
-                    }) {
-                        for row in rows.flatten() {
-                            rules.push(row);
-                        }
-                    }
-                }
-            }
-
-            let rules_text = if rules.is_empty() {
-                "（暂无历史项目规范）".to_string()
-            } else {
-                rules
-                    .iter()
-                    .filter_map(|r| r.get("content").and_then(Value::as_str))
-                    .map(|c| format!("- {c}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-
-            let mut vars = HashMap::new();
-            vars.insert(
-                "project_name",
-                safe_project
-                    .as_ref()
-                    .and_then(|p| p.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("默认项目")
-                    .to_string(),
-            );
-            vars.insert(
-                "repo_path",
-                safe_project
-                    .as_ref()
-                    .and_then(|p| p.get("repoPath"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-            );
-            vars.insert(
-                "verify_command",
-                task.get("verifyCommandOverride")
-                    .and_then(Value::as_str)
-                    .or_else(|| safe_project.as_ref().and_then(|p| p.get("verifyCommand")).and_then(Value::as_str))
-                    .unwrap_or("npm run typecheck && npm run test")
-                    .to_string(),
-            );
-            vars.insert(
-                "task_title",
-                task.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
-            );
-            vars.insert("project_rules", rules_text);
-            let addendum = safe_project
-                .as_ref()
-                .and_then(|p| p.get("promptAddendum"))
-                .and_then(Value::as_str);
-            vars.insert("project_prompt_addendum", addendum.unwrap_or("").to_string());
-
-            let eff_stage = assigned_model
-                .get("effectiveStageKey")
-                .and_then(Value::as_str)
-                .unwrap_or("core_build");
-            let sys_tpl = stage_configs
-                .get(eff_stage)
-                .and_then(|v| v.get("systemPromptTemplate"))
-                .and_then(Value::as_str)
-                .unwrap_or("你是 FastFlow 研发 Agent，项目：{{project_name}}，任务：{{task_title}}，规范：{{project_rules}}");
-            let rendered_system_prompt = render_template(sys_tpl, &vars, addendum);
+                .unwrap_or("claude-sonnet-4-6")
+                .to_string();
 
             let lease_secs = body_json
                 .get("leaseSeconds")
@@ -1261,13 +1660,7 @@ pub fn handle_http_request(
                     "leaseToken": lease_token,
                     "expiresAt": expires_at,
                     "task": task,
-                    "dispatchBrief": {
-                        "project": safe_project,
-                        "projectRules": rules,
-                        "renderedSystemPrompt": rendered_system_prompt,
-                        "assignedModel": assigned_model,
-                        "crossReviewModel": cross_review_model
-                    }
+                    "dispatchBrief": dispatch_brief
                 }),
                 Some(AgentMutatedEvent {
                     task_id: task_id.to_string(),
@@ -1314,6 +1707,16 @@ pub fn handle_http_request(
                 }
                 let _ = save_task_and_enqueue_outbox(conn, &task, &now_iso);
                 append_audit_event(conn, task_id, pid.as_deref(), "preflight_ack", &agent.agent_id, &holder_name, "agent", &format!("30s 探路确认：{summary}"), json!({}), &now_iso);
+                return (
+                    200,
+                    "OK",
+                    json!({ "ok": true, "mode": mode, "task": task }),
+                    Some(AgentMutatedEvent {
+                        task_id: task_id.to_string(),
+                        event_type: format!("preflight:{mode}"),
+                        occurred_at: now_iso,
+                    }),
+                );
             } else if mode == "request_reassign" {
                 let _ = conn.execute("DELETE FROM fastflow_task_leases WHERE task_id = ?1", params![task_id]);
                 if let Some(obj) = task.as_object_mut() {
@@ -1328,36 +1731,123 @@ pub fn handle_http_request(
                 }
                 let _ = save_task_and_enqueue_outbox(conn, &task, &now_iso);
                 append_audit_event(conn, task_id, pid.as_deref(), "reassign_requested", &agent.agent_id, &holder_name, "agent", "探路协商改派", json!({}), &now_iso);
+                return (
+                    200,
+                    "OK",
+                    json!({ "ok": true, "mode": mode, "task": task }),
+                    Some(AgentMutatedEvent {
+                        task_id: task_id.to_string(),
+                        event_type: format!("preflight:{mode}"),
+                        occurred_at: now_iso,
+                    }),
+                );
             } else {
-                let _ = conn.execute("DELETE FROM fastflow_task_leases WHERE task_id = ?1", params![task_id]);
-                let question = body_json.get("question").and_then(Value::as_str).unwrap_or("存在业务歧义请拍板");
-                let options = body_json.get("options").cloned().unwrap_or_else(|| json!([]));
-                if let Some(obj) = task.as_object_mut() {
-                    obj.insert("executionState".into(), json!("needs_decision"));
-                    obj.insert("claimLease".into(), Value::Null);
-                    obj.insert(
-                        "pendingDecision".into(),
-                        json!({
-                            "id": generate_random_hex("dec_", 16),
-                            "kind": "clarification",
-                            "question": question,
-                            "options": options,
-                            "createdAt": now_iso
-                        }),
-                    );
-                    obj.insert("version".into(), json!(next_ver));
-                    obj.insert("updatedAt".into(), json!(now_iso));
-                }
-                let _ = save_task_and_enqueue_outbox(conn, &task, &now_iso);
-                append_audit_event(conn, task_id, pid.as_deref(), "decision_requested", &agent.agent_id, &holder_name, "agent", &format!("探路反问待拍板：{question}"), json!({}), &now_iso);
+                let (decision_id, round, phase, cp) =
+                    apply_clarification_ask(&mut task, &holder_name, Some("preflight"), &body_json);
+                return (
+                    200,
+                    "OK",
+                    json!({
+                        "ok": true,
+                        "mode": "ask_human",
+                        "decisionId": decision_id,
+                        "round": round,
+                        "phase": phase,
+                        "checkpoint": cp,
+                        "retryCount": task.get("retryCount").and_then(Value::as_i64).unwrap_or(0),
+                        "task": task
+                    }),
+                    Some(AgentMutatedEvent {
+                        task_id: task_id.to_string(),
+                        event_type: "preflight:ask_human".to_string(),
+                        occurred_at: now_iso,
+                    }),
+                );
             }
+        }
+
+        if method == "POST" && action == "ask" {
+            let lease_token = body_json.get("leaseToken").and_then(Value::as_str).unwrap_or("");
+            let valid: Option<String> = conn
+                .query_row(
+                    "SELECT holder_name FROM fastflow_task_leases WHERE task_id = ?1 AND lease_token = ?2 AND holder_id = ?3",
+                    params![task_id, lease_token, agent.agent_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap_or(None);
+            let Some(holder_name) = valid else {
+                return (
+                    409,
+                    "Conflict",
+                    json!({ "code": "LEASE_INVALID_OR_PREEMPTED", "error": "租约无效或已失效" }),
+                    None,
+                );
+            };
+            let Some(mut task) = load_entity_by_id(conn, "task", task_id) else {
+                return (404, "Not Found", json!({ "code": "TASK_NOT_FOUND", "error": "任务不存在" }), None);
+            };
+            let (decision_id, round, phase, cp) =
+                apply_clarification_ask(&mut task, &holder_name, None, &body_json);
             return (
                 200,
                 "OK",
-                json!({ "ok": true, "mode": mode, "task": task }),
+                json!({
+                    "ok": true,
+                    "executionState": "needs_decision",
+                    "decisionId": decision_id,
+                    "round": round,
+                    "phase": phase,
+                    "checkpoint": cp,
+                    "retryCount": task.get("retryCount").and_then(Value::as_i64).unwrap_or(0),
+                    "task": task
+                }),
                 Some(AgentMutatedEvent {
                     task_id: task_id.to_string(),
-                    event_type: format!("preflight:{mode}"),
+                    event_type: "ask".to_string(),
+                    occurred_at: now_iso,
+                }),
+            );
+        }
+
+        if method == "POST" && action == "release" {
+            let lease_token = body_json.get("leaseToken").and_then(Value::as_str).unwrap_or("");
+            let valid: Option<String> = conn
+                .query_row(
+                    "SELECT holder_name FROM fastflow_task_leases WHERE task_id = ?1 AND lease_token = ?2 AND holder_id = ?3",
+                    params![task_id, lease_token, agent.agent_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap_or(None);
+            if valid.is_none() {
+                return (
+                    409,
+                    "Conflict",
+                    json!({ "code": "LEASE_INVALID_OR_PREEMPTED", "error": "租约无效或已释放" }),
+                    None,
+                );
+            }
+            let Some(mut task) = load_entity_by_id(conn, "task", task_id) else {
+                return (404, "Not Found", json!({ "code": "TASK_NOT_FOUND", "error": "任务不存在" }), None);
+            };
+            let _ = conn.execute("DELETE FROM fastflow_task_leases WHERE task_id = ?1", params![task_id]);
+            let next_ver = task.get("version").and_then(Value::as_i64).unwrap_or(1) + 1;
+            if let Some(obj) = task.as_object_mut() {
+                obj.insert("column".into(), json!("week"));
+                obj.insert("executionState".into(), json!("queued"));
+                obj.insert("claimLease".into(), Value::Null);
+                obj.insert("version".into(), json!(next_ver));
+                obj.insert("updatedAt".into(), json!(now_iso));
+            }
+            let _ = save_task_and_enqueue_outbox(conn, &task, &now_iso);
+            return (
+                200,
+                "OK",
+                json!({ "ok": true, "nextColumn": "week", "executionState": "queued" }),
+                Some(AgentMutatedEvent {
+                    task_id: task_id.to_string(),
+                    event_type: "released".to_string(),
                     occurred_at: now_iso,
                 }),
             );
@@ -1538,12 +2028,32 @@ pub fn handle_http_request(
                 );
             }
 
+            let mut history = task
+                .get("deliveryHistory")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let round = (history.len() as i64) + 1;
+            let changes_since_reject = body_json
+                .get("changesSinceLastReject")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let prev_reject_reason = task
+                .get("lastFeedback")
+                .and_then(|f| f.get("reason"))
+                .and_then(Value::as_str)
+                .map(|s| s.to_string());
+            let receipt_id = generate_random_hex("rcpt_", 16);
             let receipt = json!({
-                "id": generate_random_hex("rcpt_", 16),
+                "id": receipt_id,
+                "round": round,
                 "actorId": agent.agent_id,
                 "actorName": holder_name,
                 "actorType": "agent",
                 "summary": summary,
+                "changesSinceLastReject": changes_since_reject,
+                "previousRejectReason": prev_reject_reason,
                 "commitSha": body_json.get("commitSha").cloned().unwrap_or(Value::Null),
                 "prUrl": body_json.get("prUrl").cloned().unwrap_or(Value::Null),
                 "branch": body_json.get("branch").cloned().unwrap_or(Value::Null),
@@ -1556,21 +2066,48 @@ pub fn handle_http_request(
                 "reviewerNotes": body_json.get("reviewerNotes").cloned().unwrap_or(Value::Null),
                 "deliveredAt": now_iso
             });
+            history.push(receipt.clone());
+            if history.len() > 20 {
+                let drain_len = history.len() - 20;
+                history.drain(0..drain_len);
+            }
             if let Some(obj) = task.as_object_mut() {
                 obj.insert("column".into(), json!("review"));
                 obj.insert("executionState".into(), json!("awaiting_human_review"));
                 obj.insert("claimLease".into(), Value::Null);
+                if let Some(br) = body_json.get("branch").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    obj.insert("workBranch".into(), json!(br));
+                }
                 obj.insert("deliveryReceipt".into(), receipt.clone());
+                obj.insert("deliveryHistory".into(), Value::Array(history));
                 obj.insert("progressPulse".into(), json!({ "stage": 5, "label": "待复核", "detail": summary, "updatedAt": now_iso }));
                 obj.insert("version".into(), json!(next_ver));
                 obj.insert("updatedAt".into(), json!(now_iso));
             }
             let _ = save_task_and_enqueue_outbox(conn, &task, &now_iso);
-            append_audit_event(conn, task_id, pid.as_deref(), "delivered", &agent.agent_id, &holder_name, "agent", &format!("{holder_name} 提交交付，待人类复核"), json!({}), &now_iso);
+            append_audit_event(
+                conn,
+                task_id,
+                pid.as_deref(),
+                "delivered",
+                &agent.agent_id,
+                &holder_name,
+                "agent",
+                &format!("{holder_name} 提交第 {round} 版交付，待人类复核"),
+                json!({ "round": round }),
+                &now_iso,
+            );
             return (
                 200,
                 "OK",
-                json!({ "ok": true, "nextColumn": "review", "executionState": "awaiting_human_review", "receipt": receipt }),
+                json!({
+                    "ok": true,
+                    "receiptId": receipt_id,
+                    "round": round,
+                    "nextColumn": "review",
+                    "executionState": "awaiting_human_review",
+                    "receipt": receipt
+                }),
                 Some(AgentMutatedEvent {
                     task_id: task_id.to_string(),
                     event_type: "delivered".to_string(),
