@@ -1,6 +1,13 @@
-# 快流 FastFlow `v0.3.0`（人机协同研发管理控制台 & 全环节智能编排中台）
+# 快流 FastFlow `v0.3.1`（人机协同研发管理控制台 · 多轮沟通与原生 MCP 直连）
 
-面向小团队与 VibeCoding Agent 协同的桌面优先工作台：在无损保留 `v0.2.0`「3 秒轻巧心流」底座（圆角胶囊 6 钮 Dock + Spotlight 极速捕捉 + 闪念 + 三级克制智能记账）的基础上，全面升级为 **人机协同研发管理控制台 + 全环节后台可编辑提示词与模型智能编排中台**。
+面向小团队与 VibeCoding Agent 协同的桌面优先工作台：在无损保留 `v0.2.0`「3 秒轻巧心流」底座（圆角胶囊 6 钮 Dock + Spotlight 极速捕捉 + 闪念 + 三级克制智能记账）与 `v0.3.0` 全环节智能编排中台的基础上，`v0.3.1` 正式落地 **连续多轮问答楼层 + 写码中途挂起保分支续写 + 多轮交付增量对比 + 零依赖原生 MCP 直连桥**。
+
+## `v0.3.1` 新增能力
+
+- **连续多轮问答楼层（`clarificationThread`）与写码中途检查点（`checkpoint`）**：Agent 可在探路（`preflight`）或写码中途任意阶段（`mid_coding`）随时调用 `POST /agent/v1/tasks/:id/ask` 发起第 1/2/3...N 轮追问，自动保存 `workBranch` / `worktreePath` / `completedSummary` 检查点并释放租约实现 0-Token 等待；**严格不扣除 `retryCount` 失败熔断额度**，后台 Reaper 绝不误回收待拍板任务。
+- **人类三合一拍板回复 & 防失忆提示词引擎**：抽屉支持「快捷选项 + 自由文字补充 + 纯自由打字」三合一回复；新增 `{{clarification_history}}` 与 `{{rejection_history}}` 两个一级提示词变量，即便后台自定义提示词未显式填写占位符，派单简报也会自动安全附带前序问答、分支检查点与历史打回批注。
+- **多轮交付历史与增量修改对照（`deliveryHistory` + `changesSinceLastReject`）**：交付单自动递增版次（第 1/2/3 版）并归档历史；抽屉第 2/3 版交付反馈单置顶清爽高亮 `本轮增量修改`，前序问答与历史交付默认折叠收起不占首屏高度。
+- **零依赖原生 MCP 服务桥（`scripts/fastflow-mcp.mjs`）**：纯 Node.js 22 标准库实现，自动兼容 `Content-Length` 与 NDJSON 双分帧 JSON-RPC 2.0，暴露 6 个研发协作 MCP 工具（`fastflow_poll_tasks` / `fastflow_claim_task` / `fastflow_preflight_handshake` / `fastflow_ask_human` / `fastflow_report_progress` / `fastflow_submit_delivery`），严守 `ff_ag_` 财务四重物理隔离；Agent 名册弹窗支持一键复制 CLI 命令与 MCP 配置 JSON。
 
 ## `v0.3.0` 核心能力
 
@@ -70,7 +77,8 @@ cd apps/desktop/src-tauri && npx tauri build --bundles msi
 | `apps/utools`                       | 已冻结   | uTools 插件壳，待 Windows 桌面 + Web 跑稳后再评估重启                  |
 | `apps/mobile`                       | 已冻结   | macOS / iPadOS 移动壳配置，待 Windows 桌面 + Web 跑稳后再评估重启      |
 | `archive/prototype-v8/`             | 已归档   | 历史 v8 原型与旧皮肤，仅供交互参考                                     |
-| `scripts/fastflow-agent.mjs`        | 活跃主线 | 零依赖 Agent 巡检与协作 CLI（支持桌面回环与云端双模端点）              |
+| `scripts/fastflow-agent.mjs`        | 活跃主线 | 零依赖 Agent 巡检与协作 CLI（支持多轮 `ask` 检查点与增量 `deliver`）   |
+| `scripts/fastflow-mcp.mjs`          | 活跃主线 | 零依赖原生 MCP stdio 直连桥（6 工具 + 双分帧兼容 + 财务物理隔离）      |
 | `docs/DESIGN-V0.3.0-DEV-CONSOLE.md` | 核心规范 | `v0.3.0` 人机协同研发控制台与全环节可编辑编排中台权威设计文档          |
 | `DESIGN.md`                         | 核心规范 | 唯一视觉与交互设计系统（13 Token / 三窗几何 / 单行页头 / 研发控制台）  |
 | `DEVELOPMENT-PLAN.md`               | 核心规范 | 四阶段收敛重构与演进路线图                                             |

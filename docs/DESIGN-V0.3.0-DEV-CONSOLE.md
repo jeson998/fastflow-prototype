@@ -1118,3 +1118,17 @@ FastFlow 仓库 `docs/`（或后续 `scripts/agent-sentinel-example.mjs`）提�
 | **3. 服务端 API 与安全隔离测试** (`vitest` in `server/api`) | ① Agent Token 调用 `/sync/pull`、`/sync/push`、`/ai/parse-ledger` 全部返回 `403 SCOPE_DENIED_FINANCE_ISOLATED`；② `/agent/v1/tasks/:id/context` 响应 JSON 中绝不包含 `monthlyBudget` 或任何 `bill` 字段；③ `poll` 增量游标无变更时 0 数据返回且响应 `<10ms`；④ 人类点击「我来接手」后，原 Agent `heartbeat`/`deliver` 立即返回 `409 LEASE_PREEMPTED_BY_HUMAN`；⑤ 打回并勾选沉淀规范后，下一次 `claim` 自动携带该 `projectRules` 条目 | `server/api` 全量单测与集成测试 100% 通过             |
 | **4. 端到端 UI 与 Unslop 视觉门禁** (`playwright`)          | ① Dock 保持严格 6 钮 + `52px` 宽胶囊 + 看板待复核小圆点；② `48px` 单行页头无换行、内容占比 ≥ 88%；③ 完整模拟“建单 → Agent 交付 → 看板进入待复核 → 抽屉 10 秒验收通过 / 打回沉淀规范”；④ 完整模拟“Agent 提歧义 → `[待拍板 1]` 浮现 → 人类快捷拍板 → 计数归零”；⑤ 完整验证 `runUnslopAudit(page)` 零违规（0 渐变、0 毛玻璃、0 重字重、0 原生 `<select>`、0 装饰 Emoji）且 `v0.2.0` 账本/闪念/待办旧用例零回归                          | `npm run test:e2e` 100% 通过                          |
 | **5. 联调冒烟测试** (`fastflow-agent` CLI)                  | 启动桌面端或本地 `server/api`，使用 `fastflow-agent` CLI 跑通 `poll → claim → heartbeat → ask → 人类拍板 → claim → deliver → 人类打回并沉淀规范 → rules sync → deliver → 人类验收通过` 全链路闭环                                                                                                                                                                                                                                    | 全流程零报错，桌面 UI 无需手动刷新即实时同步          |
+
+---
+
+## 10. `v0.3.1` 增量增强规范（多轮连续问答 + 中途检查点续写 + 多轮交付增量对比 + 原生 MCP 直连桥）
+
+1. **多轮问答楼层与写码中途检查点（`clarificationThread` / `latestCheckpoint`）**：
+   - `POST /agent/v1/tasks/:id/ask` 与 `/preflight (mode: 'ask_human')` 统一汇入多轮问答栈，支持 `phase: 'preflight' | 'mid_coding'` 与 `checkpoint: { workBranch, worktreePath, completedSummary, progressStage }`；
+   - 挂起等待人类回复时自动释放租约实现 0-Token 等待，**严格不增加 `retryCount`**，后台 Reaper 自动跳过 `executionState === 'needs_decision'` 任务；
+   - 人类回复支持「点选快捷选项 / 纯自由输入 / 选项+自由补充」三合一，写回最新一轮 `ClarificationRound.humanAnswer` 并唤醒下一次 `claim`。
+2. **多轮交付历史与增量对照（`deliveryHistory` / `changesSinceLastReject`）**：
+   - `POST /agent/v1/tasks/:id/deliver` 自动计算版次 `round`、记录 `changesSinceLastReject` 与 `previousRejectReason`，全量归档进 `deliveryHistory`；
+   - 编排提示词引擎新增 `{{clarification_history}}` 与 `{{rejection_history}}` 两个一级变量，并在自定义模板未显式包含占位符时自动安全追加上下文段，杜绝二次/三次唤醒失忆。
+3. **零依赖原生 MCP 服务桥（`scripts/fastflow-mcp.mjs`）**：
+   - 纯 Node.js 22 标准库实现，自动探测并按原样回复 `Content-Length` 与 NDJSON 双分帧 JSON-RPC 2.0，暴露 6 个原生工具（`fastflow_poll_tasks`、`fastflow_claim_task`、`fastflow_preflight_handshake`、`fastflow_ask_human`、`fastflow_report_progress`、`fastflow_submit_delivery`），仅允许携带 `ff_ag_` Token 访问 `/agent/v1/*`。

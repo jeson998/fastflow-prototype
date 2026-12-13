@@ -234,8 +234,11 @@ export function ContextInspector({
     const execState = resolveTaskExecutionState(task);
     const showDecisionHero =
       execState === "needs_decision" || Boolean(task.pendingDecision && !task.pendingDecision.answeredAt);
-    const showReviewHero = !showDecisionHero && (task.column === "review" || Boolean(task.deliveryReceipt));
-    const showExecutionHero = !showDecisionHero && !showReviewHero && task.column === "doing" && !task.completed;
+    const showExecutionHero = !showDecisionHero && task.column === "doing" && !task.completed;
+    const showReviewHero =
+      !showDecisionHero &&
+      !showExecutionHero &&
+      (task.column === "review" || (task.column === "done" && Boolean(task.deliveryReceipt)));
     const clarificationThread = task.clarificationThread ?? [];
     const settledClarifications = clarificationThread.filter((round) => Boolean(round.humanAnswer));
     const activeClarification = clarificationThread.find((round) => !round.humanAnswer) ?? null;

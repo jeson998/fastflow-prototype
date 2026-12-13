@@ -527,3 +527,231 @@ test("v0.3.0 Dev Console & Orchestration Studio: edit 6-stage prompts/models, de
   expect(finalAudit.hasSparkle).toBe(false);
   expect(errors).toEqual([]);
 });
+
+test("v0.3.1 multi-round clarification drawer, mid-coding checkpoint, round-2 delivery delta highlight, MCP copy, and 0 Unslop violations in 940x640", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(msg.text());
+  });
+  page.on("pageerror", (err) => errors.push(err.message));
+
+  await page.setViewportSize({ width: 940, height: 640 });
+  await page.goto("/");
+
+  // Seed a task in IndexedDB with Round 1 preflight clarification pending
+  await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open("fastflow", 4);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const tx = db.transaction("tasks", "readwrite");
+    tx.objectStore("tasks").put({
+      id: "task-v031-e2e",
+      title: "实现 MCP 直连桥与多轮问答楼层",
+      projectId: "p-core",
+      assigneeId: "ag-core",
+      collaboratorIds: [],
+      priority: "high",
+      dueDate: "2026-12-20",
+      column: "week",
+      completed: false,
+      executionState: "needs_decision",
+      retryCount: 0,
+      maxRetries: 3,
+      createdAt: "2026-12-13T10:00:00.000Z",
+      updatedAt: "2026-12-13T10:00:00.000Z",
+      version: 2,
+      deviceId: null,
+      clarificationThread: [
+        {
+          id: "clr-r1",
+          round: 1,
+          phase: "preflight",
+          actorId: "ag-core",
+          actorName: "全栈Agent",
+          question: "MCP 传输层是否同时兼容 Content-Length 与 NDJSON 两种分帧？",
+          options: ["双分帧自动兼容", "仅 Content-Length"],
+          recommendedIndex: 0,
+          askedAt: "2026-12-13T10:01:00.000Z",
+          humanAnswer: null,
+        },
+      ],
+      pendingDecision: {
+        id: "clr-r1",
+        round: 1,
+        phase: "preflight",
+        kind: "clarification",
+        question: "MCP 传输层是否同时兼容 Content-Length 与 NDJSON 两种分帧？",
+        options: ["双分帧自动兼容", "仅 Content-Length"],
+        recommendedIndex: 0,
+        createdAt: "2026-12-13T10:01:00.000Z",
+      },
+    });
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  });
+
+  await page.reload();
+  await page.locator(".ff-dock").getByRole("button", { name: "看板", exact: true }).click();
+
+  // Open task-v031-e2e -> Round 1: select quick option + add freeText supplementary reply
+  await page.locator('[data-task-id="task-v031-e2e"]').click();
+  const inspector = page.getByLabel("任务详情抽屉");
+  await expect(inspector).toBeVisible();
+  await expect(inspector).toContainText("第 1 轮提问");
+
+  await inspector.getByRole("button", { name: /双分帧自动兼容/ }).click();
+  await inspector.getByLabel("输入拍板答复").fill("并按客户端原始分帧格式回包");
+  await inspector.getByRole("button", { name: "回复并唤醒续跑" }).click();
+  await expect(inspector.getByLabel("待您拍板卡")).toHaveCount(0);
+
+  // Simulate Agent entering mid-coding stage 2 and asking Round 2 with saved workBranch checkpoint
+  await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open("fastflow", 4);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const readTx = db.transaction("tasks", "readonly");
+    const existing = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const getReq = readTx.objectStore("tasks").get("task-v031-e2e");
+      getReq.onsuccess = () => resolve(getReq.result as Record<string, unknown>);
+      getReq.onerror = () => reject(getReq.error);
+    });
+    const thread = (existing.clarificationThread as unknown[]) ?? [];
+    const checkpoint = {
+      workBranch: "feat/v031-e2e-cp",
+      completedSummary: "已完成 MCP 双分帧解析与 6 个工具 Schema",
+      progressStage: 2,
+      savedAt: "2026-12-13T10:15:00.000Z",
+    };
+    const nextTask = {
+      ...existing,
+      executionState: "needs_decision",
+      workBranch: "feat/v031-e2e-cp",
+      latestCheckpoint: checkpoint,
+      clarificationThread: [
+        ...thread,
+        {
+          id: "clr-r2",
+          round: 2,
+          phase: "mid_coding",
+          actorId: "ag-core",
+          actorName: "全栈Agent",
+          question: "默认本地回环地址是否固定使用 127.0.0.1:18787？",
+          options: ["默认 18787 + 支持环境变量覆盖", "强制 18787"],
+          recommendedIndex: 0,
+          checkpoint,
+          askedAt: "2026-12-13T10:15:00.000Z",
+          humanAnswer: null,
+        },
+      ],
+      pendingDecision: {
+        id: "clr-r2",
+        round: 2,
+        phase: "mid_coding",
+        kind: "clarification",
+        question: "默认本地回环地址是否固定使用 127.0.0.1:18787？",
+        options: ["默认 18787 + 支持环境变量覆盖", "强制 18787"],
+        recommendedIndex: 0,
+        checkpoint,
+        createdAt: "2026-12-13T10:15:00.000Z",
+      },
+      version: Number(existing.version ?? 1) + 1,
+    };
+    const writeTx = db.transaction("tasks", "readwrite");
+    writeTx.objectStore("tasks").put(nextTask);
+    await new Promise<void>((resolve, reject) => {
+      writeTx.oncomplete = () => resolve();
+      writeTx.onerror = () => reject(writeTx.error);
+    });
+    db.close();
+  });
+
+  await page.reload();
+  await page.locator(".ff-dock").getByRole("button", { name: "看板", exact: true }).click();
+  await page.locator('[data-task-id="task-v031-e2e"]').click();
+
+  // Verify Round 1 settled floor + Round 2 mid_coding header + saved checkpoint strip!
+  await expect(inspector.getByLabel("前序问答楼层")).toContainText("双分帧自动兼容");
+  await expect(inspector.getByLabel("前序问答楼层")).toContainText("并按客户端原始分帧格式回包");
+  await expect(inspector).toContainText("第 2 轮提问 · 写码中途挂起");
+  await expect(inspector.getByLabel("已暂存进度检查点")).toContainText("feat/v031-e2e-cp");
+
+  // Unslop audit while 2-round clarification floor is visible in 940x640
+  const decisionAudit = await runUnslopAudit(page);
+  expect(decisionAudit.violations).toEqual([]);
+  expect(decisionAudit.selectCount).toBe(0);
+
+  // Reply Round 2 with pure freeText
+  await inspector.getByLabel("输入拍板答复").fill("默认 18787，同时支持 FASTFLOW_API_URL 覆盖");
+  await inspector.getByRole("button", { name: "回复并唤醒续跑" }).click();
+
+  // Verify collapsible history toggle exists and is collapsed by default
+  const historyToggle = inspector.getByRole("button", { name: /查看前序问答与历史交付记录/ });
+  await expect(historyToggle).toHaveAttribute("aria-expanded", "false");
+
+  // Move to 处理中 -> submit Round 1 delivery -> reject -> move to 处理中 -> submit Round 2 with changesSinceLastReject!
+  await inspector.getByRole("button", { name: "处理中", exact: true }).click();
+  await inspector.getByRole("button", { name: /人工提交交付单并送审/ }).click();
+  await inspector.getByLabel("人工交付摘要").fill("第 1 版完成 MCP 桥接");
+  await inspector.getByRole("button", { name: "提交待复核" }).click();
+  await expect(inspector).toContainText("交付反馈单（第 1 版）");
+
+  await inspector.getByRole("button", { name: "打回修改" }).click();
+  await inspector.getByLabel("打回修改意见").fill("请补充 MCP 配置一键复制按钮");
+  await inspector.getByRole("button", { name: "确认打回" }).click();
+
+  await inspector.getByRole("button", { name: "处理中", exact: true }).click();
+  await inspector.getByRole("button", { name: /人工提交交付单并送审/ }).click();
+  await inspector.getByLabel("人工交付摘要").fill("第 2 版已完成增量改进与自测");
+  await inspector.getByLabel("本轮增量修改说明").fill("新增 Agent 名册弹窗 MCP JSON 一键复制与双分帧回归测试");
+  await inspector.getByRole("button", { name: "提交待复核" }).click();
+
+  await expect(inspector).toContainText("交付反馈单（第 2 版）");
+  await expect(inspector.getByLabel("本轮增量修改")).toContainText("新增 Agent 名册弹窗 MCP JSON 一键复制");
+
+  // Expand collapsible history to verify both Q&A rounds & 2 delivery versions are traceable
+  await historyToggle.click();
+  await expect(historyToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(inspector.getByLabel("前序问答与历史交付记录")).toContainText("第 1 版交付");
+  await expect(inspector.getByLabel("前序问答与历史交付记录")).toContainText("第 2 版交付");
+  await inspector.getByLabel("关闭详情").click();
+
+  // Verify Orchestration Studio exposes {{clarification_history}} and {{rejection_history}} chips & preview
+  await page.getByLabel("打开编排配置").click();
+  const orchDialog = page.getByRole("dialog", { name: "编排配置工作台" });
+  await expect(orchDialog.getByRole("button", { name: "{{clarification_history}}" })).toBeVisible();
+  await expect(orchDialog.getByRole("button", { name: "{{rejection_history}}" })).toBeVisible();
+  await orchDialog.getByRole("tab", { name: "渲染预览" }).click();
+  await expect(orchDialog.getByLabel("提示词渲染预览结果")).toContainText("feat/v031-thread");
+  await orchDialog.getByLabel("关闭编排配置").click();
+
+  // Open Agent Roster Modal -> verify MCP config JSON + 1-click copy buttons + 0 Unslop violations
+  await page.getByLabel("账号与同步设置").click();
+  await page.locator(".ff-pref-row", { hasText: "Agent 名册与接入" }).getByRole("button").click();
+  const rosterDialog = page.getByRole("dialog", { name: "Agent 接入与名册管理" });
+  await expect(rosterDialog).toBeVisible();
+  await expect(rosterDialog.getByLabel("MCP 配置 JSON")).toContainText("scripts/fastflow-mcp.mjs");
+  await expect(rosterDialog.getByLabel("MCP 配置 JSON")).toContainText("FASTFLOW_AGENT_TOKEN");
+
+  await rosterDialog.getByRole("button", { name: "复制 MCP 配置 JSON" }).click();
+  await expect(rosterDialog).toContainText("已复制 MCP 配置");
+  await rosterDialog.getByRole("button", { name: "复制 CLI 命令" }).click();
+  await expect(rosterDialog).toContainText("已复制 CLI");
+
+  const rosterAudit = await runUnslopAudit(page);
+  expect(rosterAudit.violations).toEqual([]);
+  expect(rosterAudit.selectCount).toBe(0);
+  expect(rosterAudit.dateInputCount).toBe(0);
+  expect(rosterAudit.hasSparkle).toBe(false);
+
+  await rosterDialog.getByLabel("关闭 Agent 名册").click();
+  expect(errors).toEqual([]);
+});

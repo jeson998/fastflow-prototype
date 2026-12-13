@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDefaultOrchestrationConfigSet } from "@fastflow/domain";
 import { buildApp } from "./app";
@@ -690,7 +691,10 @@ describe("FastFlow v0.3.0 /agent/v1/* protocol & 4-layer finance isolation", () 
     const { api, owner, agent1 } = await setupWorkspaceWithAgent(nowRef);
     const address = await api.listen({ host: "127.0.0.1", port: 0 });
 
-    const mcpScriptPath = path.resolve(process.cwd(), "scripts/fastflow-mcp.mjs");
+    const mcpScriptPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../../../scripts/fastflow-mcp.mjs",
+    );
     const child = spawn(process.execPath, [mcpScriptPath], {
       env: {
         ...process.env,
