@@ -1,11 +1,36 @@
-import type { Bill, FinanceBudgetConfig, Note, Task } from "@fastflow/domain";
+import type {
+  Bill,
+  FinanceBudgetConfig,
+  Note,
+  OrchestrationConfigSet,
+  OrchestrationStageKey,
+  Project,
+  ProjectDevRule,
+  Task,
+  TaskAuditEvent,
+  WorkspaceMember,
+} from "@fastflow/domain";
+import {
+  createDefaultOrchestrationConfigSet,
+  mergeOrchestrationConfigSet,
+  resetStageToDefault,
+} from "@fastflow/domain";
 import type { AuthSession, RemoteChangeApplier, SyncChange, SyncCursorStore } from "@fastflow/sync";
-import { IndexedDbBillRepository, IndexedDbNoteRepository, IndexedDbTaskRepository } from "./indexeddb-repositories";
+import {
+  IndexedDbBillRepository,
+  IndexedDbMemberRepository,
+  IndexedDbNoteRepository,
+  IndexedDbProjectRepository,
+  IndexedDbProjectRuleRepository,
+  IndexedDbTaskEventRepository,
+  IndexedDbTaskRepository,
+} from "./indexeddb-repositories";
 
 const DATABASE_NAME = "fastflow";
-const DATABASE_VERSION = 3;
+const DATABASE_VERSION = 4;
 const SESSION_KEY = "auth-session-v1";
 const BUDGET_CONFIG_KEY = "finance-budgets-v1";
+const ORCHESTRATION_CONFIG_KEY = "orchestration-config-v1";
 const CURSOR_PREFIX = "sync-cursor:";
 const TOMBSTONE_PREFIX = "sync-tombstone:";
 
@@ -33,7 +58,17 @@ async function openDatabase(): Promise<IDBDatabase> {
   const request = globalThis.indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
   request.onupgradeneeded = () => {
     const database = request.result;
-    for (const store of ["tasks", "notes", "bills", "outbox", "meta"]) {
+    for (const store of [
+      "tasks",
+      "notes",
+      "bills",
+      "outbox",
+      "meta",
+      "projects",
+      "members",
+      "task_events",
+      "project_rules",
+    ]) {
       if (!database.objectStoreNames.contains(store)) database.createObjectStore(store, { keyPath: "id" });
     }
     if (!database.objectStoreNames.contains("receipt_blobs")) {
@@ -117,12 +152,43 @@ export class IndexedDbFinanceBudgetStore {
   }
 }
 
+export class IndexedDbOrchestrationConfigStore {
+  constructor(private readonly store = new IndexedDbKeyValueStore()) {}
+  async get(): Promise<OrchestrationConfigSet> {
+    const raw = await this.store.get<OrchestrationConfigSet>(ORCHESTRATION_CONFIG_KEY);
+    return raw ? mergeOrchestrationConfigSet(raw) : createDefaultOrchestrationConfigSet();
+  }
+  async set(config: OrchestrationConfigSet): Promise<void> {
+    await this.store.set(ORCHESTRATION_CONFIG_KEY, mergeOrchestrationConfigSet(config));
+  }
+  async resetStage(stageKey: OrchestrationStageKey): Promise<OrchestrationConfigSet> {
+    const current = await this.get();
+    const now = new Date().toISOString();
+    const updated: OrchestrationConfigSet = {
+      ...current,
+      version: current.version + 1,
+      updatedAt: now,
+      stages: {
+        ...current.stages,
+        [stageKey]: resetStageToDefault(stageKey, now),
+      },
+    };
+    await this.set(updated);
+    return updated;
+  }
+}
+
 export class IndexedDbRemoteChangeApplier implements RemoteChangeApplier {
   constructor(
     private readonly tasks = new IndexedDbTaskRepository(),
     private readonly notes = new IndexedDbNoteRepository(),
     private readonly bills = new IndexedDbBillRepository(),
     private readonly metadata = new IndexedDbKeyValueStore(),
+    private readonly projects = new IndexedDbProjectRepository(),
+    private readonly members = new IndexedDbMemberRepository(),
+    private readonly taskEvents = new IndexedDbTaskEventRepository(),
+    private readonly projectRules = new IndexedDbProjectRuleRepository(),
+    private readonly orchestration = new IndexedDbOrchestrationConfigStore(metadata),
   ) {}
 
   async apply(change: SyncChange): Promise<void> {
@@ -130,6 +196,45 @@ export class IndexedDbRemoteChangeApplier implements RemoteChangeApplier {
     if (change.entityType === "task") await this.applyIfNewer(this.tasks, change, change.payload as Task);
     if (change.entityType === "note") await this.applyIfNewer(this.notes, change, change.payload as Note);
     if (change.entityType === "bill") await this.applyIfNewer(this.bills, change, change.payload as Bill);
+    if (change.entityType === "project") {
+      await this.applyIfNewer(
+        this.projects as unknown as {
+          getById(id: string): Promise<(Project & { version: number }) | null>;
+          save(item: Project & { version: number }): Promise<void>;
+        },
+        change,
+        { ...(change.payload as Project), version: change.version },
+      );
+    }
+    if (change.entityType === "member") {
+      await this.applyIfNewer(
+        this.members as unknown as {
+          getById(id: string): Promise<(WorkspaceMember & { version: number }) | null>;
+          save(item: WorkspaceMember & { version: number }): Promise<void>;
+        },
+        change,
+        { ...(change.payload as WorkspaceMember), version: change.version },
+      );
+    }
+    if (change.entityType === "task_event") {
+      await this.taskEvents.append(change.payload as TaskAuditEvent);
+    }
+    if (change.entityType === "project_rule") {
+      await this.applyIfNewer(this.projectRules, change, {
+        ...(change.payload as ProjectDevRule),
+        version: change.version,
+      });
+    }
+    if (change.entityType === "orchestration_config") {
+      const current = await this.orchestration.get();
+      const incoming = mergeOrchestrationConfigSet(change.payload as Partial<OrchestrationConfigSet>);
+      if (
+        incoming.version > current.version ||
+        (incoming.version === current.version && incoming.updatedAt > current.updatedAt)
+      ) {
+        await this.orchestration.set(incoming);
+      }
+    }
   }
 
   private tombstoneKey(type: SyncChange["entityType"], id: string): string {
@@ -166,6 +271,18 @@ export class IndexedDbRemoteChangeApplier implements RemoteChangeApplier {
     if (type === "task") return this.tasks.getById(id);
     if (type === "note") return this.notes.getById(id);
     if (type === "bill") return this.bills.getById(id);
+    if (type === "project") {
+      const p = await this.projects.getById(id);
+      return p ? { version: p.version ?? 1, updatedAt: p.updatedAt } : null;
+    }
+    if (type === "member") {
+      const m = await this.members.getById(id);
+      return m ? { version: m.version ?? 1, updatedAt: m.updatedAt } : null;
+    }
+    if (type === "project_rule") {
+      const r = await this.projectRules.getById(id);
+      return r ? { version: r.version, updatedAt: r.updatedAt } : null;
+    }
     return null;
   }
 
@@ -173,6 +290,9 @@ export class IndexedDbRemoteChangeApplier implements RemoteChangeApplier {
     if (type === "task") await this.tasks.remove(id);
     if (type === "note") await this.notes.remove(id);
     if (type === "bill") await this.bills.remove(id);
+    if (type === "project") await this.projects.remove(id);
+    if (type === "member") await this.members.remove(id);
+    if (type === "project_rule") await this.projectRules.remove(id);
   }
 
   private async applyIfNewer<T extends { id: string; version: number; updatedAt?: string }>(

@@ -1,4 +1,78 @@
-import type { Task, TaskId, TaskRecurrence } from "./task";
+import type { Task, TaskExecutionState, TaskId, TaskProgressPulseStage, TaskRecurrence, TaskRiskLevel } from "./task";
+
+export const PROGRESS_PULSE_STAGES: readonly { stage: TaskProgressPulseStage; label: string }[] = [
+  { stage: 1, label: "探路确认" },
+  { stage: 2, label: "编码实现" },
+  { stage: 3, label: "门禁自测" },
+  { stage: 4, label: "异构审查" },
+  { stage: 5, label: "待复核" },
+] as const;
+
+export function getProgressPulseLabel(stage: TaskProgressPulseStage): string {
+  return PROGRESS_PULSE_STAGES.find((item) => item.stage === stage)?.label ?? "编码实现";
+}
+
+export function isTaskBlocked(
+  task: Pick<Task, "blockedByIds">,
+  allTasks: readonly Pick<Task, "id" | "completed">[],
+): boolean {
+  const blockers = task.blockedByIds ?? [];
+  if (blockers.length === 0) return false;
+  const completedSet = new Set(allTasks.filter((t) => t.completed).map((t) => t.id));
+  return blockers.some((id) => !completedSet.has(id));
+}
+
+export function resolveTaskExecutionState(
+  task: Pick<Task, "column" | "completed" | "executionState" | "pendingDecision">,
+): TaskExecutionState {
+  if (task.executionState) return task.executionState;
+  if (task.pendingDecision && !task.pendingDecision.answeredAt) return "needs_decision";
+  if (task.completed || task.column === "done") return "completed";
+  if (task.column === "review") return "awaiting_human_review";
+  if (task.column === "doing") return "coding";
+  if (task.column === "week") return "queued";
+  return "idle";
+}
+
+/**
+ * Given a task that just transitioned to completed, returns downstream tasks
+ * whose entire blockedByIds set is now satisfied.
+ */
+export function getUnblockedDownstreamTasks<T extends Pick<Task, "id" | "blockedByIds" | "completed">>(
+  completedTaskId: TaskId,
+  allTasks: readonly T[],
+): T[] {
+  const completedIds = new Set(allTasks.filter((t) => t.completed || t.id === completedTaskId).map((t) => t.id));
+  return allTasks.filter((task) => {
+    if (task.id === completedTaskId || task.completed) return false;
+    const blockers = task.blockedByIds ?? [];
+    if (!blockers.includes(completedTaskId)) return false;
+    return blockers.every((blockerId) => completedIds.has(blockerId));
+  });
+}
+
+const HIGH_RISK_PATH_PATTERNS: readonly RegExp[] = [
+  /(^|\/)migrations\//i,
+  /(^|\/)(auth|security|token)/i,
+  /(^|\/)(bill|finance|ledger|receipt)/i,
+  /\.sql$/i,
+  /(^|\/)\.github\/workflows\//i,
+];
+
+export function evaluateEffectiveRiskLevel(
+  baseRisk: TaskRiskLevel | undefined,
+  changedFiles?: readonly string[],
+  reviewerVerdict?: string | null,
+): TaskRiskLevel {
+  if (baseRisk === "high") return "high";
+  if (reviewerVerdict && reviewerVerdict !== "approved") return "high";
+  const files = changedFiles ?? [];
+  if (files.length > 15) return "high";
+  if (files.some((file) => HIGH_RISK_PATH_PATTERNS.some((pattern) => pattern.test(file)))) {
+    return "high";
+  }
+  return baseRisk ?? "medium";
+}
 
 /**
  * Checks whether adding `blockerId` as an upstream dependency of `taskId`

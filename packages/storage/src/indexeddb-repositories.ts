@@ -1,10 +1,21 @@
 import type { BillRepository, NoteRepository, TaskRepository } from "@fastflow/application";
-import type { Bill, BillId, Note, NoteId, Task, TaskId } from "@fastflow/domain";
+import type {
+  Bill,
+  BillId,
+  Note,
+  NoteId,
+  Project,
+  ProjectDevRule,
+  Task,
+  TaskAuditEvent,
+  TaskId,
+  WorkspaceMember,
+} from "@fastflow/domain";
 import type { OutboxRepository } from "@fastflow/sync";
 import type { OutboxItem, SyncChange } from "@fastflow/sync";
 
 const DATABASE_NAME = "fastflow";
-const DATABASE_VERSION = 3;
+const DATABASE_VERSION = 4;
 const MIGRATION_KEY = "legacy-local-storage-v1";
 const LEGACY_KEYS = {
   tasks: "fastflow.tasks.v1",
@@ -13,7 +24,7 @@ const LEGACY_KEYS = {
 } as const;
 
 type StoreName = keyof typeof LEGACY_KEYS;
-type DatabaseStoreName = StoreName | "outbox" | "meta";
+type DatabaseStoreName = StoreName | "outbox" | "meta" | "projects" | "members" | "task_events" | "project_rules";
 
 export interface ReceiptBlobRecord {
   sha256: string;
@@ -44,7 +55,17 @@ async function openDatabase(): Promise<IDBDatabase> {
   const request = globalThis.indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
   request.onupgradeneeded = () => {
     const database = request.result;
-    for (const store of ["tasks", "notes", "bills", "outbox", "meta"]) {
+    for (const store of [
+      "tasks",
+      "notes",
+      "bills",
+      "outbox",
+      "meta",
+      "projects",
+      "members",
+      "task_events",
+      "project_rules",
+    ]) {
       if (!database.objectStoreNames.contains(store)) database.createObjectStore(store, { keyPath: "id" });
     }
     if (!database.objectStoreNames.contains("receipt_blobs")) {
@@ -183,6 +204,40 @@ export class IndexedDbBillRepository extends IndexedDbCollectionRepository<Bill>
   }
   override getById(id: BillId): Promise<Bill | null> {
     return super.getById(id);
+  }
+}
+
+export class IndexedDbProjectRepository extends IndexedDbCollectionRepository<Project> {
+  constructor() {
+    super("projects");
+  }
+}
+
+export class IndexedDbMemberRepository extends IndexedDbCollectionRepository<WorkspaceMember> {
+  constructor() {
+    super("members");
+  }
+}
+
+export class IndexedDbTaskEventRepository extends IndexedDbCollectionRepository<TaskAuditEvent> {
+  constructor() {
+    super("task_events");
+  }
+
+  async append(event: TaskAuditEvent): Promise<void> {
+    const existing = await this.getById(event.id);
+    if (!existing) await this.save(event);
+  }
+
+  async listByTaskId(taskId: TaskId): Promise<TaskAuditEvent[]> {
+    const all = await this.list();
+    return all.filter((item) => item.taskId === taskId).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+  }
+}
+
+export class IndexedDbProjectRuleRepository extends IndexedDbCollectionRepository<ProjectDevRule> {
+  constructor() {
+    super("project_rules");
   }
 }
 

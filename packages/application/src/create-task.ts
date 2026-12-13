@@ -44,6 +44,19 @@ export async function createTask(input: CreateTaskInput, dependencies: CreateTas
     ...(input.comments !== undefined ? { comments: input.comments } : {}),
     ...(input.sourceNoteId !== undefined ? { sourceNoteId: input.sourceNoteId } : {}),
     ...(input.summary !== undefined ? { summary: input.summary } : {}),
+    ...(input.executionState !== undefined ? { executionState: input.executionState } : {}),
+    ...(input.complexityTier !== undefined ? { complexityTier: input.complexityTier } : {}),
+    ...(input.targetActorType !== undefined ? { targetActorType: input.targetActorType } : {}),
+    ...(input.stageSlot !== undefined ? { stageSlot: input.stageSlot } : {}),
+    ...(input.writeScope !== undefined ? { writeScope: input.writeScope } : {}),
+    ...(input.acceptanceCriteria !== undefined ? { acceptanceCriteria: input.acceptanceCriteria } : {}),
+    ...(input.verifyCommandOverride !== undefined ? { verifyCommandOverride: input.verifyCommandOverride } : {}),
+    ...(input.riskLevel !== undefined ? { riskLevel: input.riskLevel } : {}),
+    ...(input.parentTaskId !== undefined ? { parentTaskId: input.parentTaskId } : {}),
+    ...(input.retryCount !== undefined ? { retryCount: input.retryCount } : {}),
+    ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
+    ...(input.workBranch !== undefined ? { workBranch: input.workBranch } : {}),
+    ...(input.prUrl !== undefined ? { prUrl: input.prUrl } : {}),
   };
 
   await dependencies.taskRepository.save(task);

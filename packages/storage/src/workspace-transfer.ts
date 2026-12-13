@@ -1,8 +1,23 @@
-import type { Bill, FinanceBudgetConfig, Note, Task } from "@fastflow/domain";
-import { IndexedDbFinanceBudgetStore } from "./browser-sync-state";
+import type {
+  Bill,
+  FinanceBudgetConfig,
+  Note,
+  OrchestrationConfigSet,
+  Project,
+  ProjectDevRule,
+  Task,
+  TaskAuditEvent,
+  WorkspaceMember,
+} from "@fastflow/domain";
+import { mergeOrchestrationConfigSet } from "@fastflow/domain";
+import { IndexedDbFinanceBudgetStore, IndexedDbOrchestrationConfigStore } from "./browser-sync-state";
 import {
   IndexedDbBillRepository,
+  IndexedDbMemberRepository,
   IndexedDbNoteRepository,
+  IndexedDbProjectRepository,
+  IndexedDbProjectRuleRepository,
+  IndexedDbTaskEventRepository,
   IndexedDbTaskRepository,
   initializeIndexedDbStorage,
 } from "./indexeddb-repositories";
@@ -15,6 +30,11 @@ export interface WorkspaceSnapshot {
   notes: Note[];
   bills: Bill[];
   budgets?: FinanceBudgetConfig;
+  projects?: Project[];
+  members?: WorkspaceMember[];
+  taskEvents?: TaskAuditEvent[];
+  projectRules?: ProjectDevRule[];
+  orchestrationConfig?: OrchestrationConfigSet;
 }
 
 export interface WorkspaceTransferStores {
@@ -23,6 +43,11 @@ export interface WorkspaceTransferStores {
   notes: { list(): Promise<Note[]>; replaceAll(items: Note[]): Promise<void> };
   bills: { list(): Promise<Bill[]>; replaceAll(items: Bill[]): Promise<void> };
   budgets?: { get(): Promise<FinanceBudgetConfig | null>; set(config: FinanceBudgetConfig): Promise<void> };
+  projects?: { list(): Promise<Project[]>; replaceAll(items: Project[]): Promise<void> };
+  members?: { list(): Promise<WorkspaceMember[]>; replaceAll(items: WorkspaceMember[]): Promise<void> };
+  taskEvents?: { list(): Promise<TaskAuditEvent[]>; replaceAll(items: TaskAuditEvent[]): Promise<void> };
+  projectRules?: { list(): Promise<ProjectDevRule[]>; replaceAll(items: ProjectDevRule[]): Promise<void> };
+  orchestrationConfig?: { get(): Promise<OrchestrationConfigSet>; set(config: OrchestrationConfigSet): Promise<void> };
 }
 
 export class WorkspaceSnapshotValidationError extends Error {
@@ -82,6 +107,11 @@ function defaultIndexedDbStores(): WorkspaceTransferStores {
     notes: new IndexedDbNoteRepository(),
     bills: new IndexedDbBillRepository(),
     budgets: new IndexedDbFinanceBudgetStore(),
+    projects: new IndexedDbProjectRepository(),
+    members: new IndexedDbMemberRepository(),
+    taskEvents: new IndexedDbTaskEventRepository(),
+    projectRules: new IndexedDbProjectRuleRepository(),
+    orchestrationConfig: new IndexedDbOrchestrationConfigStore(),
   };
 }
 
@@ -89,12 +119,18 @@ export async function exportWorkspace(
   stores: WorkspaceTransferStores = defaultIndexedDbStores(),
 ): Promise<WorkspaceSnapshot> {
   if (stores.initialize) await stores.initialize();
-  const [tasks, notes, bills, budgets] = await Promise.all([
-    stores.tasks.list(),
-    stores.notes.list(),
-    stores.bills.list(),
-    stores.budgets ? stores.budgets.get() : Promise.resolve(null),
-  ]);
+  const [tasks, notes, bills, budgets, projects, members, taskEvents, projectRules, orchestrationConfig] =
+    await Promise.all([
+      stores.tasks.list(),
+      stores.notes.list(),
+      stores.bills.list(),
+      stores.budgets ? stores.budgets.get() : Promise.resolve(null),
+      stores.projects ? stores.projects.list() : Promise.resolve(undefined),
+      stores.members ? stores.members.list() : Promise.resolve(undefined),
+      stores.taskEvents ? stores.taskEvents.list() : Promise.resolve(undefined),
+      stores.projectRules ? stores.projectRules.list() : Promise.resolve(undefined),
+      stores.orchestrationConfig ? stores.orchestrationConfig.get() : Promise.resolve(undefined),
+    ]);
   return {
     format: "fastflow-workspace",
     version: 1,
@@ -103,6 +139,11 @@ export async function exportWorkspace(
     notes,
     bills,
     ...(budgets ? { budgets } : {}),
+    ...(projects && projects.length > 0 ? { projects } : {}),
+    ...(members && members.length > 0 ? { members } : {}),
+    ...(taskEvents && taskEvents.length > 0 ? { taskEvents } : {}),
+    ...(projectRules && projectRules.length > 0 ? { projectRules } : {}),
+    ...(orchestrationConfig ? { orchestrationConfig } : {}),
   };
 }
 
@@ -116,6 +157,10 @@ export async function importWorkspace(
   validateRecords(value.tasks, "任务");
   validateRecords(value.notes, "闪念");
   validateRecords(value.bills, "账本");
+  if (value.projects !== undefined) validateRecords(value.projects, "项目");
+  if (value.members !== undefined) validateRecords(value.members, "成员");
+  if (value.taskEvents !== undefined) validateRecords(value.taskEvents, "审计流");
+  if (value.projectRules !== undefined) validateRecords(value.projectRules, "项目规范");
   const parsedBudgets = parseBudgetConfig(value.budgets);
 
   if (stores.initialize) await stores.initialize();
@@ -124,5 +169,20 @@ export async function importWorkspace(
     stores.notes.replaceAll(value.notes as Note[]),
     stores.bills.replaceAll(value.bills as Bill[]),
     ...(parsedBudgets && stores.budgets ? [stores.budgets.set(parsedBudgets)] : []),
+    ...(value.projects && stores.projects ? [stores.projects.replaceAll(value.projects as Project[])] : []),
+    ...(value.members && stores.members ? [stores.members.replaceAll(value.members as WorkspaceMember[])] : []),
+    ...(value.taskEvents && stores.taskEvents
+      ? [stores.taskEvents.replaceAll(value.taskEvents as TaskAuditEvent[])]
+      : []),
+    ...(value.projectRules && stores.projectRules
+      ? [stores.projectRules.replaceAll(value.projectRules as ProjectDevRule[])]
+      : []),
+    ...(isRecord(value.orchestrationConfig) && stores.orchestrationConfig
+      ? [
+          stores.orchestrationConfig.set(
+            mergeOrchestrationConfigSet(value.orchestrationConfig as Partial<OrchestrationConfigSet>),
+          ),
+        ]
+      : []),
   ]);
 }

@@ -1,4 +1,5 @@
-import type { Bill, Note, Project, Task } from "@fastflow/domain";
+import type { Bill, Note, Project, ProjectDevRule, Task, TaskAuditEvent } from "@fastflow/domain";
+import { createDefaultOrchestrationConfigSet } from "@fastflow/domain";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   SqliteBillRepository,
@@ -6,12 +7,15 @@ import {
   SqliteKeyValueStore,
   SqliteMemberRepository,
   SqliteNoteRepository,
+  SqliteOrchestrationConfigStore,
   SqliteOutboxRepository,
   SqliteProjectRepository,
+  SqliteProjectRuleRepository,
   SqliteReceiptIndexRepository,
   SqliteRemoteChangeApplier,
   SqliteSessionStore,
   SqliteSyncCursorStore,
+  SqliteTaskEventRepository,
   SqliteTaskRepository,
   initializeSqliteStorage,
   type SqliteDriver,
@@ -37,6 +41,38 @@ class InMemorySqliteDriver implements SqliteDriver {
       remote_url: string | null;
       created_at: string;
     }
+  >();
+  private eventSeq = 0;
+  private readonly taskEvents: Array<{
+    seq: number;
+    id: string;
+    task_id: string;
+    project_id: string | null;
+    event_type: string;
+    actor_id: string;
+    actor_name: string;
+    actor_type: string;
+    summary: string;
+    meta_json: string;
+    occurred_at: string;
+  }> = [];
+  private readonly projectRules = new Map<
+    string,
+    {
+      id: string;
+      project_id: string;
+      content: string;
+      source_task_id: string | null;
+      created_by: string;
+      status: string;
+      version: number;
+      created_at: string;
+      updated_at: string;
+    }
+  >();
+  private readonly orchestrationConfigs = new Map<
+    string,
+    { stage_key: string; payload: string; version: number; updated_at: string }
   >();
 
   async executeBatch(statements: SqliteStatement[]): Promise<void> {
@@ -69,6 +105,75 @@ class InMemorySqliteDriver implements SqliteDriver {
     }
     if (/^CREATE INDEX IF NOT EXISTS idx_fastflow_receipts_sha256/i.test(normalized)) {
       this.tables.add("idx_fastflow_receipts_sha256");
+      return;
+    }
+    if (/^CREATE (?:TABLE|INDEX) IF NOT EXISTS (fastflow_\w+|idx_fastflow_\w+)/i.test(normalized)) {
+      const match = normalized.match(/^CREATE (?:TABLE|INDEX) IF NOT EXISTS (\w+)/i);
+      if (match?.[1]) this.tables.add(match[1]);
+      return;
+    }
+    if (/^INSERT OR IGNORE INTO fastflow_task_events/i.test(normalized)) {
+      const [id, task_id, project_id, event_type, actor_id, actor_name, actor_type, summary, meta_json, occurred_at] =
+        params as [string, string, string | null, string, string, string, string, string, string, string];
+      if (!this.taskEvents.some((item) => item.id === id)) {
+        this.eventSeq += 1;
+        this.taskEvents.push({
+          seq: this.eventSeq,
+          id,
+          task_id,
+          project_id,
+          event_type,
+          actor_id,
+          actor_name,
+          actor_type,
+          summary,
+          meta_json,
+          occurred_at,
+        });
+      }
+      return;
+    }
+    if (/^DELETE FROM fastflow_task_events$/i.test(normalized)) {
+      this.taskEvents.length = 0;
+      return;
+    }
+    if (/^INSERT INTO fastflow_project_rules/i.test(normalized)) {
+      const [id, project_id, content, source_task_id, created_by, status, version, created_at, updated_at] = params as [
+        string,
+        string,
+        string,
+        string | null,
+        string,
+        string,
+        number,
+        string,
+        string,
+      ];
+      this.projectRules.set(id, {
+        id,
+        project_id,
+        content,
+        source_task_id,
+        created_by,
+        status,
+        version,
+        created_at,
+        updated_at,
+      });
+      return;
+    }
+    if (/^DELETE FROM fastflow_project_rules WHERE id = \?$/i.test(normalized)) {
+      const [id] = params as [string];
+      this.projectRules.delete(id);
+      return;
+    }
+    if (/^DELETE FROM fastflow_project_rules$/i.test(normalized)) {
+      this.projectRules.clear();
+      return;
+    }
+    if (/^INSERT INTO fastflow_orchestration_configs/i.test(normalized)) {
+      const [stage_key, payload, version, updated_at] = params as [string, string, number, string];
+      this.orchestrationConfigs.set(stage_key, { stage_key, payload, version, updated_at });
       return;
     }
     if (/^INSERT INTO fastflow_receipts/i.test(normalized)) {
@@ -183,6 +288,28 @@ class InMemorySqliteDriver implements SqliteDriver {
       const [sha256] = params as [string];
       const hit = [...this.receipts.values()].find((r) => r.sha256 === sha256);
       return (hit ? [hit] : []) as T[];
+    }
+    if (/^SELECT \* FROM fastflow_task_events ORDER BY seq DESC LIMIT \?$/i.test(normalized)) {
+      const [limit] = params as [number];
+      return [...this.taskEvents].sort((a, b) => b.seq - a.seq).slice(0, limit) as T[];
+    }
+    if (/^SELECT \* FROM fastflow_task_events WHERE task_id = \? ORDER BY seq DESC LIMIT \?$/i.test(normalized)) {
+      const [taskId, limit] = params as [string, number];
+      return this.taskEvents
+        .filter((item) => item.task_id === taskId)
+        .sort((a, b) => b.seq - a.seq)
+        .slice(0, limit) as T[];
+    }
+    if (/^SELECT \* FROM fastflow_project_rules ORDER BY created_at DESC$/i.test(normalized)) {
+      return [...this.projectRules.values()].sort((a, b) => b.created_at.localeCompare(a.created_at)) as T[];
+    }
+    if (/^SELECT \* FROM fastflow_project_rules WHERE id = \?$/i.test(normalized)) {
+      const [id] = params as [string];
+      const hit = this.projectRules.get(id);
+      return (hit ? [hit] : []) as T[];
+    }
+    if (/^SELECT stage_key, payload, version, updated_at FROM fastflow_orchestration_configs$/i.test(normalized)) {
+      return [...this.orchestrationConfigs.values()] as T[];
     }
     throw new Error(`Unsupported query SQL in test driver: ${normalized}`);
   }
@@ -514,5 +641,91 @@ describe("SQLite repositories", () => {
     expect(await kv.get<{ id: string; amount: number }[]>("staging-bills-v1")).toEqual([
       { id: "draft-1", title: "待确认晚餐", amount: 420 },
     ]);
+  });
+
+  it("migrates v0.2.0 SQLite data losslessly to v0.3.0 and persists orchestration configs, rules & audit events", async () => {
+    const tasks = new SqliteTaskRepository(driver);
+    const events = new SqliteTaskEventRepository(driver);
+    const rules = new SqliteProjectRuleRepository(driver);
+    const orchestration = new SqliteOrchestrationConfigStore(driver);
+
+    // Pre-existing v0.2.0 task with no v0.3.0 fields
+    const legacyTask: Task = {
+      id: "task-v020",
+      title: "历史 v0.2.0 任务",
+      projectId: "p-core",
+      assigneeId: "me",
+      collaboratorIds: [],
+      priority: "mid",
+      dueDate: "2026-12-01",
+      column: "week",
+      completed: false,
+      createdAt: "2026-11-01T00:00:00.000Z",
+      updatedAt: "2026-11-01T00:00:00.000Z",
+      version: 1,
+      deviceId: "dev-legacy",
+    };
+    await tasks.save(legacyTask);
+
+    // Re-running initializeSqliteStorage must be idempotent and preserve existing rows
+    await initializeSqliteStorage(driver);
+    expect(await tasks.getById("task-v020")).toEqual(legacyTask);
+    expect(driver.tables.has("fastflow_orchestration_configs")).toBe(true);
+    expect(driver.tables.has("fastflow_project_rules")).toBe(true);
+    expect(driver.tables.has("fastflow_task_events")).toBe(true);
+
+    // Edit & persist orchestration config (models + prompts) and reset a single stage
+    const defaults = createDefaultOrchestrationConfigSet("2026-12-13T10:00:00.000Z");
+    const customConfig = {
+      ...defaults,
+      version: 2,
+      stages: {
+        ...defaults.stages,
+        triage_decompose: {
+          ...defaults.stages.triage_decompose,
+          modelId: "gpt-5.4",
+          provider: "openai" as const,
+          systemPromptTemplate: "自定义拆单提示词 {{project_name}} {{project_rules}}",
+          templateVersion: 2,
+        },
+      },
+    };
+    await orchestration.set(customConfig);
+    const loadedConfig = await orchestration.get();
+    expect(loadedConfig.stages.triage_decompose.modelId).toBe("gpt-5.4");
+    expect(loadedConfig.stages.triage_decompose.systemPromptTemplate).toContain("自定义拆单提示词");
+
+    const afterReset = await orchestration.resetStage("triage_decompose");
+    expect(afterReset.stages.triage_decompose.modelId).toBe("claude-opus-4-6");
+    expect(afterReset.stages.triage_decompose.templateVersion).toBe(1);
+
+    // Persist project dev rule & audit event
+    const rule: ProjectDevRule = {
+      id: "rule-1",
+      projectId: "p-core",
+      content: "严禁使用原生 select，必须使用芯片选择器",
+      sourceTaskId: "task-v020",
+      createdBy: "林致远",
+      status: "active",
+      version: 1,
+      createdAt: "2026-12-13T10:05:00.000Z",
+      updatedAt: "2026-12-13T10:05:00.000Z",
+    };
+    await rules.save(rule);
+    expect((await rules.list()).map((r) => r.content)).toContain(rule.content);
+
+    const auditEvent: TaskAuditEvent = {
+      id: "evt-1",
+      taskId: "task-v020",
+      projectId: "p-core",
+      eventType: "rule_promoted",
+      actorId: "me",
+      actorName: "林致远",
+      actorType: "human",
+      summary: "打回并沉淀项目规范",
+      occurredAt: "2026-12-13T10:05:00.000Z",
+    };
+    await events.append(auditEvent);
+    expect(await events.listByTaskId("task-v020")).toHaveLength(1);
   });
 });

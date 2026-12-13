@@ -1,4 +1,5 @@
-export type SyncEntityType = "task" | "note" | "bill" | "project";
+export type SyncEntityType =
+  "task" | "note" | "bill" | "project" | "member" | "task_event" | "project_rule" | "orchestration_config";
 export type SyncOperation = "upsert" | "delete";
 
 export interface SyncChange {
