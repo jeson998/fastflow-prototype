@@ -27,12 +27,13 @@ use std::{
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 const APP_IDENTIFIER: &str = "com.fastflow.desktop";
-const WORKSPACE_DEFAULT_SIZE: (f64, f64) = (940.0, 640.0);
+const WORKSPACE_DEFAULT_SIZE: (f64, f64) = (980.0, 660.0);
 const KANBAN_DEFAULT_SIZE: (f64, f64) = (1180.0, 680.0);
 // Dock window is 84px wide wrapping the centered 52px rounded capsule (16px transparent shadow buffer on each side).
 // Pulling the panel 8px closer to the Dock window outer edge produces an exact 8px optical gap.
@@ -94,6 +95,7 @@ fn append_log_file(file_name: &str, message: &str) {
                 .open(dir.join(file_name))
             {
                 let _ = file.write_all(line.as_bytes());
+                let _ = file.flush();
                 return;
             }
         }
@@ -136,6 +138,131 @@ fn install_crash_hook() {
     }));
 }
 
+fn is_ignored_helper_window_class(class_name: &str) -> bool {
+    let lower = class_name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "tao thread event target"
+            | "tray_icon_app"
+            | "global_hotkey_app"
+            | "ime"
+            | "msctfime ui"
+            | "tooltips_class32"
+    )
+}
+
+fn score_real_main_window_candidate(class_name: &str, title: &str, width: i32, height: i32) -> Option<i32> {
+    if is_ignored_helper_window_class(class_name) {
+        return None;
+    }
+    let large_enough = width >= 300 && height >= 300;
+    let is_main_title = title == "快流 FastFlow"
+        || (title.contains("FastFlow") && !title.contains("Dock") && !title.contains("捕捉"));
+    if !large_enough && !is_main_title {
+        return None;
+    }
+    let mut score = 0;
+    if is_main_title {
+        score += 100;
+    }
+    if large_enough {
+        score += 50;
+    }
+    score += (width.max(0).min(4000)) / 100;
+    Some(score)
+}
+
+fn probe_writable_dir(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("create_dir_all({}): {e}", dir.display()))?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let probe_path = dir.join(format!(".fastflow-probe-{}-{nanos}.tmp", std::process::id()));
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&probe_path)
+        .map_err(|e| format!("open probe({}): {e}", probe_path.display()))?;
+    file.write_all(b"fastflow-ok")
+        .map_err(|e| format!("write probe({}): {e}", probe_path.display()))?;
+    file.flush()
+        .map_err(|e| format!("flush probe({}): {e}", probe_path.display()))?;
+    drop(file);
+    let _ = fs::remove_file(&probe_path);
+    Ok(())
+}
+
+fn probe_writable_root_and_webview(dir: &Path) -> Result<PathBuf, String> {
+    probe_writable_dir(dir)?;
+    let ebwebview = dir.join("EBWebView");
+    probe_writable_dir(&ebwebview)?;
+    Ok(ebwebview)
+}
+
+fn collect_pre_tauri_data_dir_candidates() -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Some(custom) = std::env::var_os("FASTFLOW_DATA_DIR") {
+        push_unique_abs_dir(&mut candidates, PathBuf::from(custom));
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        push_unique_abs_dir(&mut candidates, PathBuf::from(appdata).join(APP_IDENTIFIER));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let local_root = PathBuf::from(local);
+        push_unique_abs_dir(&mut candidates, local_root.join("FastFlowData"));
+        push_unique_abs_dir(&mut candidates, local_root.join(APP_IDENTIFIER).join("FastFlowData"));
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        push_unique_abs_dir(&mut candidates, PathBuf::from(profile).join(".fastflow"));
+    }
+    if let Some(public_dir) = std::env::var_os("PUBLIC") {
+        push_unique_abs_dir(&mut candidates, PathBuf::from(public_dir).join("FastFlowData"));
+    }
+    if let Some(program_data) = std::env::var_os("ProgramData") {
+        push_unique_abs_dir(&mut candidates, PathBuf::from(program_data).join("FastFlow"));
+    }
+    push_unique_abs_dir(&mut candidates, std::env::temp_dir().join(APP_IDENTIFIER));
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            push_unique_abs_dir(&mut candidates, exe_dir.join("fastflow-data"));
+        }
+        if let Some(std::path::Component::Prefix(prefix)) = exe_path.components().next() {
+            let mut drive_root = PathBuf::from(prefix.as_os_str());
+            drive_root.push(std::path::MAIN_SEPARATOR_STR);
+            push_unique_abs_dir(&mut candidates, drive_root.join("FastFlowData"));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        push_unique_abs_dir(&mut candidates, PathBuf::from(r"C:\FastFlowData"));
+        if Path::new(r"D:\").exists() {
+            push_unique_abs_dir(&mut candidates, PathBuf::from(r"D:\FastFlowData"));
+        }
+    }
+
+    candidates
+}
+
+fn resolve_writable_root_pre_tauri() -> (PathBuf, PathBuf, Vec<String>) {
+    let candidates = collect_pre_tauri_data_dir_candidates();
+    let mut errors = Vec::new();
+    for dir in &candidates {
+        match probe_writable_root_and_webview(dir) {
+            Ok(ebwebview) => return (dir.clone(), ebwebview, errors),
+            Err(err) => errors.push(format!("{} -> {err}", dir.display())),
+        }
+    }
+    let fallback = candidates
+        .first()
+        .cloned()
+        .unwrap_or_else(|| std::env::temp_dir().join(APP_IDENTIFIER));
+    let ebwebview = fallback.join("EBWebView");
+    (fallback, ebwebview, errors)
+}
+
 #[cfg(target_os = "windows")]
 struct SingleInstanceGuard(isize);
 
@@ -152,6 +279,259 @@ impl Drop for SingleInstanceGuard {
             }
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct ProcessEntry32W {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_process_id: u32,
+    th32_default_heap_id: usize,
+    th32_module_id: u32,
+    cnt_threads: u32,
+    th32_parent_process_id: u32,
+    pc_pri_class_base: i32,
+    dw_flags: u32,
+    sz_exe_file: [u16; 260],
+}
+
+#[cfg(target_os = "windows")]
+fn find_sibling_fastflow_pids() -> Vec<u32> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
+        fn Process32FirstW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    let current_pid = std::process::id();
+    let current_exe_name = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()))
+        .unwrap_or_else(|| "fastflow.exe".to_string());
+
+    let mut pids = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == 0 || snap == INVALID_HANDLE_VALUE {
+            return pids;
+        }
+        let mut entry = ProcessEntry32W {
+            dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            cnt_usage: 0,
+            th32_process_id: 0,
+            th32_default_heap_id: 0,
+            th32_module_id: 0,
+            cnt_threads: 0,
+            th32_parent_process_id: 0,
+            pc_pri_class_base: 0,
+            dw_flags: 0,
+            sz_exe_file: [0u16; 260],
+        };
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let nul_pos = entry
+                    .sz_exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.sz_exe_file.len());
+                let exe_name = String::from_utf16_lossy(&entry.sz_exe_file[..nul_pos]).to_ascii_lowercase();
+                if entry.th32_process_id != current_pid
+                    && (exe_name == "fastflow.exe" || exe_name == current_exe_name)
+                {
+                    pids.push(entry.th32_process_id);
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    pids
+}
+
+#[cfg(target_os = "windows")]
+struct FoundMainWindow {
+    hwnd: isize,
+    pid: u32,
+    width: i32,
+    height: i32,
+    score: i32,
+}
+
+#[cfg(target_os = "windows")]
+struct EnumMainWindowContext<'a> {
+    target_pids: &'a [u32],
+    best: Option<FoundMainWindow>,
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn enum_fastflow_main_window_proc(hwnd: isize, lparam: isize) -> i32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+        fn GetClassNameW(hwnd: isize, lp_class_name: *mut u16, n_max_count: i32) -> i32;
+        fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn GetWindowRect(hwnd: isize, lp_rect: *mut WinRect) -> i32;
+    }
+
+    let ctx = &mut *(lparam as *mut EnumMainWindowContext<'_>);
+    let mut pid: u32 = 0;
+    let _ = GetWindowThreadProcessId(hwnd, &mut pid);
+    if !ctx.target_pids.contains(&pid) {
+        return 1;
+    }
+
+    let mut class_buf = [0u16; 256];
+    let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+    let class_name = if class_len > 0 {
+        String::from_utf16_lossy(&class_buf[..class_len as usize])
+    } else {
+        String::new()
+    };
+
+    let mut title_buf = [0u16; 256];
+    let title_len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+    let title = if title_len > 0 {
+        String::from_utf16_lossy(&title_buf[..title_len as usize])
+    } else {
+        String::new()
+    };
+
+    let mut rect = WinRect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let (width, height) = if GetWindowRect(hwnd, &mut rect) != 0 {
+        (rect.right - rect.left, rect.bottom - rect.top)
+    } else {
+        (0, 0)
+    };
+
+    if let Some(score) = score_real_main_window_candidate(&class_name, &title, width, height) {
+        let should_replace = ctx.best.as_ref().is_none_or(|prev| score > prev.score);
+        if should_replace {
+            ctx.best = Some(FoundMainWindow {
+                hwnd,
+                pid,
+                width,
+                height,
+                score,
+            });
+        }
+    }
+    1
+}
+
+#[cfg(target_os = "windows")]
+fn find_real_main_window_for_pids(target_pids: &[u32]) -> Option<FoundMainWindow> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(
+            lp_enum_func: unsafe extern "system" fn(isize, isize) -> i32,
+            l_param: isize,
+        ) -> i32;
+    }
+    if target_pids.is_empty() {
+        return None;
+    }
+    let mut ctx = EnumMainWindowContext {
+        target_pids,
+        best: None,
+    };
+    unsafe {
+        let _ = EnumWindows(
+            enum_fastflow_main_window_proc,
+            (&mut ctx as *mut EnumMainWindowContext<'_>) as isize,
+        );
+    }
+    ctx.best
+}
+
+#[cfg(target_os = "windows")]
+fn probe_and_focus_existing_main_window(found: &FoundMainWindow) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendMessageTimeoutW(
+            hwnd: isize,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+            fu_flags: u32,
+            u_timeout: u32,
+            lpdw_result: *mut usize,
+        ) -> isize;
+        fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        fn BringWindowToTop(hwnd: isize) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+    }
+    const WM_NULL: u32 = 0x0000;
+    const SMTO_BLOCK: u32 = 0x0001;
+    const SMTO_ABORTIFHUNG: u32 = 0x0002;
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+
+    let mut result: usize = 0;
+    unsafe {
+        let responsive = SendMessageTimeoutW(
+            found.hwnd,
+            WM_NULL,
+            0,
+            0,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            800,
+            &mut result,
+        );
+        if responsive == 0 {
+            return false;
+        }
+        let _ = ShowWindow(found.hwnd, SW_SHOW);
+        let _ = ShowWindow(found.hwnd, SW_RESTORE);
+        let _ = BringWindowToTop(found.hwnd);
+        let _ = SetForegroundWindow(found.hwnd);
+    }
+    true
+}
+
+#[cfg(target_os = "windows")]
+fn terminate_zombie_pids(pids: &[u32]) -> Vec<u32> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+        fn TerminateProcess(h_process: isize, u_exit_code: u32) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+    const PROCESS_TERMINATE: u32 = 0x0001;
+
+    let mut terminated = Vec::new();
+    for &pid in pids {
+        unsafe {
+            let proc_handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if proc_handle != 0 {
+                if TerminateProcess(proc_handle, 1) != 0 {
+                    terminated.push(pid);
+                }
+                let _ = CloseHandle(proc_handle);
+            }
+        }
+    }
+    terminated
 }
 
 #[cfg(target_os = "windows")]
@@ -175,15 +555,7 @@ fn try_acquire_single_instance_or_focus_existing() -> Option<SingleInstanceGuard
         fn GetLastError() -> u32;
         fn CloseHandle(h_object: isize) -> i32;
     }
-    #[link(name = "user32")]
-    extern "system" {
-        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> isize;
-        fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
-        fn SetForegroundWindow(hwnd: isize) -> i32;
-    }
     const ERROR_ALREADY_EXISTS: u32 = 183;
-    const SW_SHOW: i32 = 5;
-    const SW_RESTORE: i32 = 9;
 
     let mutex_name: Vec<u16> = std::ffi::OsStr::new("Local\\FastFlowDesktopSingleInstanceMutex")
         .encode_wide()
@@ -192,22 +564,48 @@ fn try_acquire_single_instance_or_focus_existing() -> Option<SingleInstanceGuard
     unsafe {
         let handle = CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr());
         if handle == 0 {
-            // Do not crash if mutex API fails in restricted environments
             return Some(SingleInstanceGuard(0));
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            let title: Vec<u16> = std::ffi::OsStr::new("快流 FastFlow")
-                .encode_wide()
-                .chain(Some(0))
-                .collect();
-            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-            if hwnd != 0 {
-                let _ = ShowWindow(hwnd, SW_SHOW);
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-                let _ = SetForegroundWindow(hwnd);
+            let sibling_pids = find_sibling_fastflow_pids();
+            let mut found = find_real_main_window_for_pids(&sibling_pids);
+            if found.is_none() && !sibling_pids.is_empty() {
+                // Brief grace period in case user double-clicked twice while instance #1 is still creating WebView2
+                thread::sleep(Duration::from_millis(400));
+                let refreshed_pids = find_sibling_fastflow_pids();
+                found = find_real_main_window_for_pids(&refreshed_pids);
             }
+
+            if let Some(ref win) = found {
+                if probe_and_focus_existing_main_window(win) {
+                    log_startup_diagnostic(&format!(
+                        "SINGLE_INSTANCE_FOCUSED existing_pid={} hwnd=0x{:X} size={}x{}",
+                        win.pid, win.hwnd, win.width, win.height
+                    ));
+                    let _ = CloseHandle(handle);
+                    return None;
+                }
+                log_startup_diagnostic(&format!(
+                    "SINGLE_INSTANCE_ZOMBIE_HUNG existing_pid={} hwnd=0x{:X} SendMessageTimeoutW timed out (800ms)",
+                    win.pid, win.hwnd
+                ));
+            } else {
+                log_startup_diagnostic(&format!(
+                    "SINGLE_INSTANCE_ZOMBIE_NO_WINDOW sibling_pids={sibling_pids:?}; initiating self-heal"
+                ));
+            }
+
+            // Self-healing fallback: terminate zombie fastflow.exe process(es), wait 300ms, and re-acquire lock
+            let to_kill = find_sibling_fastflow_pids();
+            let killed = terminate_zombie_pids(&to_kill);
             let _ = CloseHandle(handle);
-            return None;
+            thread::sleep(Duration::from_millis(300));
+            let fresh_handle = CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr());
+            log_startup_diagnostic(&format!(
+                "SINGLE_INSTANCE_SELF_HEALED killed_pids={killed:?} reacquired={}",
+                fresh_handle != 0
+            ));
+            return Some(SingleInstanceGuard(fresh_handle));
         }
         Some(SingleInstanceGuard(handle))
     }
@@ -451,22 +849,33 @@ fn migrate_primary_files_to_fallback(primary_dir: &Path, fallback_dir: &Path) {
     }
 }
 
+#[cfg(test)]
 fn open_database_with_fallback(candidates: &[PathBuf]) -> (PathBuf, PathBuf, Connection) {
+    open_database_with_fallback_and_seed(candidates, None)
+}
+
+fn open_database_with_fallback_and_seed(
+    candidates: &[PathBuf],
+    explicit_seed_dir: Option<&Path>,
+) -> (PathBuf, PathBuf, Connection) {
     let mut errors: Vec<String> = Vec::new();
-    let primary_seed_dir = candidates
-        .iter()
-        .find(|dir| dir.join("fastflow.sqlite3").exists())
-        .cloned();
+    let primary_seed_dir = explicit_seed_dir
+        .filter(|dir| dir.join("fastflow.sqlite3").exists())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            candidates
+                .iter()
+                .find(|dir| dir.join("fastflow.sqlite3").exists())
+                .cloned()
+        });
 
     for (idx, dir) in candidates.iter().enumerate() {
         if dir.as_os_str().is_empty() {
             continue;
         }
-        if idx > 0 {
-            if let Some(ref seed_dir) = primary_seed_dir {
-                if seed_dir != dir {
-                    migrate_primary_files_to_fallback(seed_dir, dir);
-                }
+        if let Some(ref seed_dir) = primary_seed_dir {
+            if seed_dir != dir {
+                migrate_primary_files_to_fallback(seed_dir, dir);
             }
         }
         let db_path = dir.join("fastflow.sqlite3");
@@ -1107,6 +1516,13 @@ fn get_panel_state(shell: State<'_, ShellState>) -> PanelStatePayload {
 }
 
 #[tauri::command]
+fn mark_frontend_ready(window_label: String) {
+    let trimmed = window_label.trim();
+    let label = if trimmed.is_empty() { "main" } else { trimmed };
+    log_startup_diagnostic(&format!("FRONTEND_MOUNTED_OK label={label}"));
+}
+
+#[tauri::command]
 fn dock_hold_blur_guard(shell: State<'_, ShellState>) {
     arm_summon_guard(&shell, 480);
 }
@@ -1451,7 +1867,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let mut builder = TrayIconBuilder::with_id("fastflow-tray")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("快流 FastFlow v0.3.2 · 人机协同研发控制台")
+        .tooltip("快流 FastFlow v0.3.3 · 人机协同研发控制台")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show_capture" => show_capture_window(app),
             "show_panel" => show_main_panel(app),
@@ -1494,22 +1910,326 @@ fn center_workspace_on_primary_monitor(workspace: &WebviewWindow, target_phys: (
     }
 }
 
+fn wire_dock_window(dock: &WebviewWindow, handle: AppHandle, app_data_dir: PathBuf) {
+    disable_window_rounding(dock);
+    restore_dock_position(dock, &app_data_dir);
+    let _ = dock.show();
+    let saving = Arc::new(AtomicBool::new(false));
+    let dock_focused = handle.state::<ShellState>().dock_focused.clone();
+    dock.on_window_event(move |event| match event {
+        WindowEvent::Focused(focused) => {
+            dock_focused.store(*focused, Ordering::SeqCst);
+        }
+        WindowEvent::Moved(_) => {
+            if saving.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let handle = handle.clone();
+            let dir = app_data_dir.clone();
+            let saving_flag = saving.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(320));
+                if let Some(dock_win) = handle.get_webview_window("dock") {
+                    if let Ok(pos) = dock_win.outer_position() {
+                        let _ = fs::write(
+                            dir.join("dock-window.json"),
+                            format!("{{\"x\":{},\"y\":{}}}", pos.x, pos.y),
+                        );
+                    }
+                }
+                saving_flag.store(false, Ordering::SeqCst);
+            });
+        }
+        _ => {}
+    });
+}
+
+fn wire_main_window(workspace: &WebviewWindow, handle: AppHandle) {
+    disable_window_rounding(workspace);
+    let shell_state = handle.state::<ShellState>();
+    let dock_opt = handle.get_webview_window("dock");
+    let scale = target_monitor_for(workspace, dock_opt.as_ref())
+        .map(|m| m.scale_factor())
+        .unwrap_or_else(|| workspace.scale_factor().unwrap_or(1.0));
+    let target_phys = (
+        (WORKSPACE_DEFAULT_SIZE.0 * scale).round() as u32,
+        (WORKSPACE_DEFAULT_SIZE.1 * scale).round() as u32,
+    );
+    let positioned_beside_dock = dock_opt
+        .as_ref()
+        .is_some_and(|dock| position_workspace(workspace, dock, target_phys, &shell_state).is_ok());
+    if !positioned_beside_dock {
+        center_workspace_on_primary_monitor(workspace, target_phys, &shell_state);
+    }
+    clamp_workspace_to_monitor(workspace, target_phys, &shell_state);
+    arm_summon_guard(&shell_state, 900);
+    let _ = workspace.unminimize();
+    let _ = workspace.show();
+    let _ = workspace.set_focus();
+
+    let guard = shell_state.summon_guard.clone();
+    let blur_lock = shell_state.blur_lock.clone();
+    let dock_focused = shell_state.dock_focused.clone();
+    let main_focused = shell_state.main_focused.clone();
+    let main_last_blur = shell_state.main_last_blur.clone();
+    let programmatic_resize = shell_state.programmatic_resize.clone();
+    let programmatic_move = shell_state.programmatic_move.clone();
+
+    workspace.on_window_event(move |event| match event {
+        WindowEvent::Focused(true) => {
+            main_focused.store(true, Ordering::SeqCst);
+        }
+        WindowEvent::Focused(false) => {
+            main_focused.store(false, Ordering::SeqCst);
+            *lock_unpoisoned(&main_last_blur) = Some(Instant::now());
+            let handle = handle.clone();
+            let guard = guard.clone();
+            let blur_lock = blur_lock.clone();
+            let dock_focused = dock_focused.clone();
+            thread::spawn(move || {
+                // Main panel defaults to steady-state (auto_hide_on_blur = false).
+                // Only hide on blur if the user explicitly enabled opt-in geek auto-hide.
+                if !handle.state::<ShellState>().auto_hide_on_blur.load(Ordering::SeqCst) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(160));
+                if guard.load(Ordering::SeqCst)
+                    || blur_lock.load(Ordering::SeqCst)
+                    || dock_focused.load(Ordering::SeqCst)
+                {
+                    return;
+                }
+                let shell = handle.state::<ShellState>();
+                if !shell.auto_hide_on_blur.load(Ordering::SeqCst)
+                    || shell.pinned.load(Ordering::SeqCst)
+                {
+                    return;
+                }
+                let dock_win = handle.get_webview_window("dock");
+                let dock_has_focus = dock_win
+                    .as_ref()
+                    .and_then(|win| win.is_focused().ok())
+                    .unwrap_or(false);
+                let pointer_on_dock = dock_win.as_ref().is_some_and(cursor_inside_window);
+                let main_has_focus = handle
+                    .get_webview_window("main")
+                    .and_then(|win| win.is_focused().ok())
+                    .unwrap_or(false);
+                if dock_has_focus || pointer_on_dock || main_has_focus {
+                    return;
+                }
+                if let Some(main_win) = handle.get_webview_window("main") {
+                    if main_win.is_visible().unwrap_or(false) {
+                        hide_main_panel(&handle);
+                    }
+                }
+            });
+        }
+        WindowEvent::Moved(_) => {
+            if programmatic_move.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(main_win) = handle.get_webview_window("main") {
+                if main_win.is_visible().unwrap_or(false) {
+                    handle.state::<ShellState>().user_positioned.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+        WindowEvent::Resized(physical) => {
+            if programmatic_resize.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(main_win) = handle.get_webview_window("main") {
+                if !main_win.is_visible().unwrap_or(false) {
+                    return;
+                }
+                let scale = target_monitor_for(&main_win, None)
+                    .map(|m| m.scale_factor())
+                    .unwrap_or_else(|| main_win.scale_factor().unwrap_or(1.0));
+                let w = (physical.width as f64 / scale).round();
+                let h = (physical.height as f64 / scale).round();
+                if w >= 720.0 && h >= 500.0 {
+                    let shell = handle.state::<ShellState>();
+                    let group = lock_unpoisoned(&shell.size_group).clone();
+                    lock_unpoisoned(&shell.group_sizes).insert(group, (w, h));
+                }
+            }
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            hide_main_panel(&handle);
+        }
+        _ => {}
+    });
+}
+
+fn wire_capture_window(capture: &WebviewWindow, handle: AppHandle) {
+    disable_window_rounding(capture);
+    let shell_state = handle.state::<ShellState>();
+    let cap_guard = shell_state.capture_summon_guard.clone();
+    let cap_dirty = shell_state.capture_dirty.clone();
+    capture.on_window_event(move |event| match event {
+        WindowEvent::Focused(false) => {
+            let handle = handle.clone();
+            let cap_guard = cap_guard.clone();
+            let cap_dirty = cap_dirty.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(140));
+                // Smart dirty protection: never auto-hide Spotlight while user has draft text or pasted receipt
+                if cap_guard.load(Ordering::SeqCst) || cap_dirty.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(cap_win) = handle.get_webview_window("capture") {
+                    if cap_win.is_focused().unwrap_or(false) {
+                        return;
+                    }
+                    if cap_win.is_visible().unwrap_or(false) {
+                        hide_capture_window(&handle);
+                    }
+                }
+            });
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            hide_capture_window(&handle);
+        }
+        _ => {}
+    });
+}
+
+fn bootstrap_windows_async(
+    handle: AppHandle,
+    window_configs: Vec<tauri::utils::config::WindowConfig>,
+    ebwebview_dir: PathBuf,
+    app_data_dir: PathBuf,
+) {
+    log_startup_diagnostic(&format!(
+        "WINDOW_BOOTSTRAP_BEGIN count={} ebwebview={}",
+        window_configs.len(),
+        ebwebview_dir.display()
+    ));
+
+    // Create dock first so main can position cleanly beside it, then main, then hidden capture.
+    for label in ["dock", "main", "capture"] {
+        let Some(cfg) = window_configs.iter().find(|w| w.label == label) else {
+            continue;
+        };
+        let t0 = Instant::now();
+        let builder = match WebviewWindowBuilder::from_config(&handle, cfg) {
+            Ok(b) => b.data_directory(ebwebview_dir.clone()),
+            Err(err) => {
+                log_startup_diagnostic(&format!("WINDOW_CONFIG_FAILED label={label} err={err}"));
+                continue;
+            }
+        };
+        match builder.build() {
+            Ok(win) => {
+                // Calling hwnd() from this background thread round-trips through the event loop FIFO
+                // queue right after Message::CreateWindow finishes, proving the native HWND & WebView2 exist.
+                match win.hwnd() {
+                    Ok(hwnd) => {
+                        log_startup_diagnostic(&format!(
+                            "WINDOW_CREATED label={label} hwnd=0x{:X} elapsed_ms={}",
+                            hwnd.0 as usize,
+                            t0.elapsed().as_millis()
+                        ));
+                    }
+                    Err(err) => {
+                        log_startup_diagnostic(&format!(
+                            "WINDOW_HWND_FAILED label={label} elapsed_ms={} err={err}",
+                            t0.elapsed().as_millis()
+                        ));
+                        continue;
+                    }
+                }
+                match label {
+                    "dock" => wire_dock_window(&win, handle.clone(), app_data_dir.clone()),
+                    "main" => wire_main_window(&win, handle.clone()),
+                    "capture" => wire_capture_window(&win, handle.clone()),
+                    _ => {}
+                }
+            }
+            Err(err) => {
+                log_startup_diagnostic(&format!(
+                    "WINDOW_BUILD_FAILED label={label} elapsed_ms={} err={err}",
+                    t0.elapsed().as_millis()
+                ));
+            }
+        }
+    }
+
+    log_startup_diagnostic("WINDOW_BOOTSTRAP_DONE");
+}
+
 fn main() {
     install_crash_hook();
 
+    let (pre_writable_root, ebwebview_dir, probe_errors) = resolve_writable_root_pre_tauri();
+    set_active_log_dir(pre_writable_root.clone());
+    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &ebwebview_dir);
+
+    log_startup_diagnostic(&format!(
+        "STARTUP_BEGIN version={} pid={} exe={}",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id(),
+        std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "unknown".to_string())
+    ));
+    log_startup_diagnostic(&format!(
+        "WRITABLE_ROOT_RESOLVED root={} ebwebview={}{}",
+        pre_writable_root.display(),
+        ebwebview_dir.display(),
+        if probe_errors.is_empty() {
+            String::new()
+        } else {
+            format!(" skipped=[{}]", probe_errors.join(" | "))
+        }
+    ));
+
     let _single_instance = match try_acquire_single_instance_or_focus_existing() {
         Some(guard) => guard,
-        None => return,
+        None => {
+            log_startup_diagnostic("SINGLE_INSTANCE_EXIT focused existing healthy window");
+            return;
+        }
     };
+
+    let setup_writable_root = pre_writable_root.clone();
+    let setup_ebwebview_dir = ebwebview_dir.clone();
 
     let shell = ShellState::new();
     let run_result = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .manage(shell)
-        .setup(|app| {
-            let candidates = collect_data_dir_candidates(app);
-            let (app_data_dir, database_path, db) = open_database_with_fallback(&candidates);
+        .setup(move |app| {
+            let setup_start = Instant::now();
+            log_startup_diagnostic("SETUP_BEGIN");
+
+            let standard_candidates = collect_data_dir_candidates(app);
+            let primary_seed_dir = standard_candidates
+                .iter()
+                .find(|dir| dir.join("fastflow.sqlite3").exists())
+                .cloned();
+
+            let mut db_candidates = Vec::new();
+            push_unique_abs_dir(&mut db_candidates, setup_writable_root.clone());
+            for dir in standard_candidates {
+                push_unique_abs_dir(&mut db_candidates, dir);
+            }
+            for dir in collect_pre_tauri_data_dir_candidates() {
+                push_unique_abs_dir(&mut db_candidates, dir);
+            }
+
+            let (app_data_dir, database_path, db) =
+                open_database_with_fallback_and_seed(&db_candidates, primary_seed_dir.as_deref());
             set_active_log_dir(app_data_dir.clone());
+            log_startup_diagnostic(&format!(
+                "SETUP_DB_READY dir={} db={} elapsed_ms={}",
+                app_data_dir.display(),
+                database_path.display(),
+                setup_start.elapsed().as_millis()
+            ));
 
             let emit_handle = app.handle().clone();
             let agent_info = start_loopback_server(database_path.clone(), app_data_dir.clone(), move |event| {
@@ -1524,204 +2244,18 @@ fn main() {
                     running: false,
                 }
             });
+            log_startup_diagnostic(&format!(
+                "SETUP_AGENT_SERVER running={} port={} elapsed_ms={}",
+                agent_info.running,
+                agent_info.port,
+                setup_start.elapsed().as_millis()
+            ));
             app.manage(agent_info);
             app.manage(AppState {
                 app_data_dir: app_data_dir.clone(),
                 database_path,
                 db: Mutex::new(db),
             });
-
-            if let Some(dock) = app.get_webview_window("dock") {
-                disable_window_rounding(&dock);
-                restore_dock_position(&dock, &app_data_dir);
-                let _ = dock.show();
-                let handle = app.handle().clone();
-                let dir = app_data_dir.clone();
-                let saving = Arc::new(AtomicBool::new(false));
-                let dock_focused = app.state::<ShellState>().dock_focused.clone();
-                dock.on_window_event(move |event| match event {
-                    WindowEvent::Focused(focused) => {
-                        dock_focused.store(*focused, Ordering::SeqCst);
-                    }
-                    WindowEvent::Moved(_) => {
-                        if saving.swap(true, Ordering::SeqCst) {
-                            return;
-                        }
-                        let handle = handle.clone();
-                        let dir = dir.clone();
-                        let saving_flag = saving.clone();
-                        thread::spawn(move || {
-                            thread::sleep(Duration::from_millis(320));
-                            if let Some(dock_win) = handle.get_webview_window("dock") {
-                                if let Ok(pos) = dock_win.outer_position() {
-                                    let _ = fs::write(
-                                        dir.join("dock-window.json"),
-                                        format!("{{\"x\":{},\"y\":{}}}", pos.x, pos.y),
-                                    );
-                                }
-                            }
-                            saving_flag.store(false, Ordering::SeqCst);
-                        });
-                    }
-                    _ => {}
-                });
-            }
-
-            // Show both Dock and Main Panel on startup and clamp coordinates inside the visible monitor work area
-            if let Some(workspace) = app.get_webview_window("main") {
-                disable_window_rounding(&workspace);
-                let shell_state = app.state::<ShellState>();
-                let dock_opt = app.get_webview_window("dock");
-                let scale = target_monitor_for(&workspace, dock_opt.as_ref())
-                    .map(|m| m.scale_factor())
-                    .unwrap_or_else(|| workspace.scale_factor().unwrap_or(1.0));
-                let target_phys = (
-                    (WORKSPACE_DEFAULT_SIZE.0 * scale).round() as u32,
-                    (WORKSPACE_DEFAULT_SIZE.1 * scale).round() as u32,
-                );
-                let positioned_beside_dock = dock_opt
-                    .as_ref()
-                    .is_some_and(|dock| position_workspace(&workspace, dock, target_phys, &shell_state).is_ok());
-                if !positioned_beside_dock {
-                    center_workspace_on_primary_monitor(&workspace, target_phys, &shell_state);
-                }
-                clamp_workspace_to_monitor(&workspace, target_phys, &shell_state);
-                arm_summon_guard(&shell_state, 900);
-                let _ = workspace.unminimize();
-                let _ = workspace.show();
-                let _ = workspace.set_focus();
-
-                let handle = app.handle().clone();
-                let guard = shell_state.summon_guard.clone();
-                let blur_lock = shell_state.blur_lock.clone();
-                let dock_focused = shell_state.dock_focused.clone();
-                let main_focused = shell_state.main_focused.clone();
-                let main_last_blur = shell_state.main_last_blur.clone();
-                let programmatic_resize = shell_state.programmatic_resize.clone();
-                let programmatic_move = shell_state.programmatic_move.clone();
-
-                workspace.on_window_event(move |event| match event {
-                    WindowEvent::Focused(true) => {
-                        main_focused.store(true, Ordering::SeqCst);
-                    }
-                    WindowEvent::Focused(false) => {
-                        main_focused.store(false, Ordering::SeqCst);
-                        *lock_unpoisoned(&main_last_blur) = Some(Instant::now());
-                        let handle = handle.clone();
-                        let guard = guard.clone();
-                        let blur_lock = blur_lock.clone();
-                        let dock_focused = dock_focused.clone();
-                        thread::spawn(move || {
-                            // Main panel defaults to steady-state (auto_hide_on_blur = false).
-                            // Only hide on blur if the user explicitly enabled opt-in geek auto-hide.
-                            if !handle.state::<ShellState>().auto_hide_on_blur.load(Ordering::SeqCst) {
-                                return;
-                            }
-                            thread::sleep(Duration::from_millis(160));
-                            if guard.load(Ordering::SeqCst)
-                                || blur_lock.load(Ordering::SeqCst)
-                                || dock_focused.load(Ordering::SeqCst)
-                            {
-                                return;
-                            }
-                            let shell = handle.state::<ShellState>();
-                            if !shell.auto_hide_on_blur.load(Ordering::SeqCst)
-                                || shell.pinned.load(Ordering::SeqCst)
-                            {
-                                return;
-                            }
-                            let dock_win = handle.get_webview_window("dock");
-                            let dock_has_focus = dock_win
-                                .as_ref()
-                                .and_then(|win| win.is_focused().ok())
-                                .unwrap_or(false);
-                            let pointer_on_dock = dock_win.as_ref().is_some_and(cursor_inside_window);
-                            let main_has_focus = handle
-                                .get_webview_window("main")
-                                .and_then(|win| win.is_focused().ok())
-                                .unwrap_or(false);
-                            if dock_has_focus || pointer_on_dock || main_has_focus {
-                                return;
-                            }
-                            if let Some(main_win) = handle.get_webview_window("main") {
-                                if main_win.is_visible().unwrap_or(false) {
-                                    hide_main_panel(&handle);
-                                }
-                            }
-                        });
-                    }
-                    WindowEvent::Moved(_) => {
-                        if programmatic_move.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        if let Some(main_win) = handle.get_webview_window("main") {
-                            if main_win.is_visible().unwrap_or(false) {
-                                handle.state::<ShellState>().user_positioned.store(true, Ordering::SeqCst);
-                            }
-                        }
-                    }
-                    WindowEvent::Resized(physical) => {
-                        if programmatic_resize.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        if let Some(main_win) = handle.get_webview_window("main") {
-                            if !main_win.is_visible().unwrap_or(false) {
-                                return;
-                            }
-                            let scale = target_monitor_for(&main_win, None)
-                                .map(|m| m.scale_factor())
-                                .unwrap_or_else(|| main_win.scale_factor().unwrap_or(1.0));
-                            let w = (physical.width as f64 / scale).round();
-                            let h = (physical.height as f64 / scale).round();
-                            if w >= 720.0 && h >= 500.0 {
-                                let shell = handle.state::<ShellState>();
-                                let group = lock_unpoisoned(&shell.size_group).clone();
-                                lock_unpoisoned(&shell.group_sizes).insert(group, (w, h));
-                            }
-                        }
-                    }
-                    WindowEvent::CloseRequested { api, .. } => {
-                        api.prevent_close();
-                        hide_main_panel(&handle);
-                    }
-                    _ => {}
-                });
-            }
-
-            if let Some(capture) = app.get_webview_window("capture") {
-                disable_window_rounding(&capture);
-                let shell_state = app.state::<ShellState>();
-                let handle = app.handle().clone();
-                let cap_guard = shell_state.capture_summon_guard.clone();
-                let cap_dirty = shell_state.capture_dirty.clone();
-                capture.on_window_event(move |event| match event {
-                    WindowEvent::Focused(false) => {
-                        let handle = handle.clone();
-                        let cap_guard = cap_guard.clone();
-                        let cap_dirty = cap_dirty.clone();
-                        thread::spawn(move || {
-                            thread::sleep(Duration::from_millis(140));
-                            // Smart dirty protection: never auto-hide Spotlight while user has draft text or pasted receipt
-                            if cap_guard.load(Ordering::SeqCst) || cap_dirty.load(Ordering::SeqCst) {
-                                return;
-                            }
-                            if let Some(cap_win) = handle.get_webview_window("capture") {
-                                if cap_win.is_focused().unwrap_or(false) {
-                                    return;
-                                }
-                                if cap_win.is_visible().unwrap_or(false) {
-                                    hide_capture_window(&handle);
-                                }
-                            }
-                        });
-                    }
-                    WindowEvent::CloseRequested { api, .. } => {
-                        api.prevent_close();
-                        hide_capture_window(&handle);
-                    }
-                    _ => {}
-                });
-            }
 
             // Global shortcut registration is strictly non-fatal: RegisterHotKey conflicts must NEVER crash startup
             if let Err(err) = app
@@ -1756,6 +2290,27 @@ fn main() {
             if let Err(err) = setup_tray(app) {
                 log_startup_diagnostic(&format!("system tray setup skipped: {err}"));
             }
+
+            // Spawn window creation on a dedicated background thread so .setup() returns immediately
+            // and never blocks/deadlocks the Windows UI COM message pump, while passing the verified
+            // writable EBWebView data_directory explicitly to WebviewWindowBuilder.
+            let win_handle = app.handle().clone();
+            let window_configs = app.config().app.windows.clone();
+            let win_ebwebview_dir = setup_ebwebview_dir.clone();
+            let win_data_dir = app_data_dir.clone();
+            if let Err(err) = thread::Builder::new()
+                .name("fastflow-window-bootstrap".to_string())
+                .spawn(move || {
+                    bootstrap_windows_async(win_handle, window_configs, win_ebwebview_dir, win_data_dir);
+                })
+            {
+                log_startup_diagnostic(&format!("failed to spawn window bootstrap thread: {err}"));
+            }
+
+            log_startup_diagnostic(&format!(
+                "SETUP_DONE elapsed_ms={}",
+                setup_start.elapsed().as_millis()
+            ));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1765,6 +2320,7 @@ fn main() {
             load_workspace_state,
             save_workspace_state,
             get_panel_state,
+            mark_frontend_ready,
             dock_hold_blur_guard,
             dock_select_view,
             dock_trigger_capture,
@@ -2430,5 +2986,57 @@ mod tests {
         assert_ne!(bound_port, p1);
         drop(listener);
         drop(blocker1);
+    }
+
+    #[test]
+    fn probes_writable_root_and_webview_folder_cleanly() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = test_tmp_root().join(format!("probe-root-{nanos}"));
+        let eb = probe_writable_root_and_webview(&dir).expect("writable temp dir must pass probe");
+        assert_eq!(eb, dir.join("EBWebView"));
+        assert!(eb.is_dir());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filters_helper_windows_and_scores_real_main_window_candidates() {
+        assert!(score_real_main_window_candidate("Tao Thread Event Target", "", 16, 16).is_none());
+        assert!(score_real_main_window_candidate("tray_icon_app", "", 1440, 753).is_none());
+        assert!(score_real_main_window_candidate("global_hotkey_app", "", 1440, 753).is_none());
+        assert!(score_real_main_window_candidate("IME", "Default IME", 0, 0).is_none());
+        assert!(score_real_main_window_candidate("Window Class", "FastFlow Dock", 84, 328).is_none());
+
+        let main_score = score_real_main_window_candidate("Window Class", "快流 FastFlow", 980, 660)
+            .expect("real main window must be accepted");
+        let fallback_score = score_real_main_window_candidate("Window Class", "", 900, 600)
+            .expect("large real window must be accepted");
+        assert!(main_score > fallback_score);
+    }
+
+    #[test]
+    fn mark_frontend_ready_flushes_handshake_to_startup_log() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = test_tmp_root().join(format!("frontend-ready-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        set_active_log_dir(dir.clone());
+
+        mark_frontend_ready("main".to_string());
+        let log_text = fs::read_to_string(dir.join("fastflow-startup.log")).expect("startup log must exist");
+        assert!(log_text.contains("FRONTEND_MOUNTED_OK label=main"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn enumerates_sibling_fastflow_pids_without_error() {
+        let pids = find_sibling_fastflow_pids();
+        assert!(!pids.contains(&std::process::id()));
     }
 }

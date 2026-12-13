@@ -157,6 +157,10 @@ export function getPanelState(): Promise<NativePanelState | null> {
   return invokeTauri<NativePanelState>("get_panel_state");
 }
 
+export function markFrontendReady(windowLabel: string): Promise<void | null> {
+  return invokeTauri<void>("mark_frontend_ready", { windowLabel });
+}
+
 export function dockHoldBlurGuard(): Promise<unknown> {
   return invokeTauri("dock_hold_blur_guard");
 }

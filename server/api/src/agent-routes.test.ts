@@ -772,7 +772,7 @@ describe("FastFlow v0.3.0 /agent/v1/* protocol & 4-layer finance isolation", () 
       });
       expect((initRes.result as { serverInfo: { name: string; version: string } }).serverInfo).toEqual({
         name: "fastflow-mcp",
-        version: "0.3.2",
+        version: "0.3.3",
       });
 
       // Send notification (no response expected)

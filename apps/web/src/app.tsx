@@ -76,6 +76,7 @@ import {
   listenPanelCommand,
   listenPanelStateChanged,
   listenTauriDragDrop,
+  markFrontendReady,
   panelHide,
   panelSetAutoHideOnBlur,
   panelSetBlurLock,
@@ -332,6 +333,17 @@ function reconcileMetaFromEntities(
 
 export function App() {
   const windowRole = detectDesktopWindowRole();
+
+  useEffect(() => {
+    const windowLabel =
+      windowRole === "dock"
+        ? "dock"
+        : windowRole === "capture"
+          ? "capture"
+          : "main";
+    void markFrontendReady(windowLabel).catch(() => {});
+  }, [windowRole]);
+
   if (windowRole === "dock") {
     return <DockWindow />;
   }

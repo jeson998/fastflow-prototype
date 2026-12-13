@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* global Buffer, URLSearchParams, fetch, process */
 /**
- * FastFlow v0.3.2 Zero-Dependency Native MCP Server (`fastflow-mcp.mjs`)
+ * FastFlow v0.3.3 Zero-Dependency Native MCP Server (`fastflow-mcp.mjs`)
  *
  * Bridges any MCP-capable coding agent (Claude Code, Codex, Antigravity, Cursor)
  * directly to FastFlow Desktop Loopback (`http://127.0.0.1:18787`) or FastFlow Server
@@ -18,7 +18,7 @@
 
 const SERVER_INFO = {
   name: "fastflow-mcp",
-  version: "0.3.2",
+  version: "0.3.3",
 };
 
 const DEFAULT_PROTOCOL_VERSION = "2024-11-05";
