@@ -1,5 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_server;
+
+use agent_server::{
+    create_agent_token_in_db, list_agent_tokens_in_db, revoke_agent_token_in_db, start_loopback_server,
+    AgentServerInfo, AgentTokenInfo, CreatedAgentToken,
+};
 use rusqlite::{params, params_from_iter, types::{Value as SqlValue, ValueRef}, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -60,6 +66,7 @@ struct PanelStatePayload {
     sync_connected: bool,
     sync_state: String,
     pending_ledger_count: usize,
+    pending_board_count: usize,
 }
 
 struct ShellState {
@@ -71,6 +78,7 @@ struct ShellState {
     sync_connected: AtomicBool,
     sync_state: Mutex<String>,
     pending_ledger_count: AtomicUsize,
+    pending_board_count: AtomicUsize,
     dock_visible: AtomicBool,
     user_positioned: AtomicBool,
     size_group: Mutex<String>,
@@ -100,6 +108,7 @@ impl ShellState {
             sync_connected: AtomicBool::new(false),
             sync_state: Mutex::new("offline".to_string()),
             pending_ledger_count: AtomicUsize::new(0),
+            pending_board_count: AtomicUsize::new(0),
             dock_visible: AtomicBool::new(true),
             user_positioned: AtomicBool::new(false),
             size_group: Mutex::new("workspace".to_string()),
@@ -126,6 +135,7 @@ impl ShellState {
             sync_connected: self.sync_connected.load(Ordering::SeqCst),
             sync_state: self.sync_state.lock().unwrap().clone(),
             pending_ledger_count: self.pending_ledger_count.load(Ordering::SeqCst),
+            pending_board_count: self.pending_board_count.load(Ordering::SeqCst),
         }
     }
 }
@@ -177,6 +187,7 @@ fn open_database(path: &Path) -> Result<Connection, String> {
                  ON fastflow_receipts (sha256);",
         )
         .map_err(|error| error.to_string())?;
+    agent_server::ensure_v030_tables(&connection)?;
     Ok(connection)
 }
 
@@ -294,6 +305,34 @@ fn sqlite_execute_batch(
 ) -> Result<(), String> {
     let mut connection = state.db.lock().map_err(|error| error.to_string())?;
     sqlite_execute_batch_inner(&mut connection, statements)
+}
+
+#[tauri::command]
+fn agent_server_info(state: State<'_, AgentServerInfo>) -> AgentServerInfo {
+    state.inner().clone()
+}
+
+#[tauri::command]
+fn agent_token_create(
+    agent_id: String,
+    label: String,
+    allowed_project_ids: Option<Vec<String>>,
+    state: State<'_, AppState>,
+) -> Result<CreatedAgentToken, String> {
+    let connection = state.db.lock().map_err(|error| error.to_string())?;
+    create_agent_token_in_db(&connection, &agent_id, &label, allowed_project_ids)
+}
+
+#[tauri::command]
+fn agent_token_list(state: State<'_, AppState>) -> Result<Vec<AgentTokenInfo>, String> {
+    let connection = state.db.lock().map_err(|error| error.to_string())?;
+    list_agent_tokens_in_db(&connection)
+}
+
+#[tauri::command]
+fn agent_token_revoke(token_id: String, state: State<'_, AppState>) -> Result<bool, String> {
+    let connection = state.db.lock().map_err(|error| error.to_string())?;
+    revoke_agent_token_in_db(&connection, &token_id)
 }
 
 #[tauri::command]
@@ -936,6 +975,7 @@ fn panel_sync_state(
     sync_connected: Option<bool>,
     sync_state: Option<String>,
     pending_ledger_count: Option<usize>,
+    pending_board_count: Option<usize>,
 ) -> Result<(), String> {
     let shell = app.state::<ShellState>();
     *shell.view.lock().unwrap() = view;
@@ -949,6 +989,9 @@ fn panel_sync_state(
     }
     if let Some(count) = pending_ledger_count {
         shell.pending_ledger_count.store(count, Ordering::SeqCst);
+    }
+    if let Some(count) = pending_board_count {
+        shell.pending_board_count.store(count, Ordering::SeqCst);
     }
     let payload = shell.snapshot();
     let _ = app.emit_to("dock", "panel-state-changed", payload.clone());
@@ -1028,7 +1071,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .icon(app.default_window_icon().expect("default window icon").clone())
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("快流 FastFlow v0.2.0 · 轻巧桌面工作台")
+        .tooltip("快流 FastFlow v0.3.0 · 人机协同研发控制台")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show_capture" => show_capture_window(app),
             "show_panel" => show_main_panel(app),
@@ -1062,6 +1105,17 @@ fn main() {
             fs::create_dir_all(&app_data_dir)?;
             let database_path = app_data_dir.join("fastflow.sqlite3");
             let db = open_database(&database_path).map_err(std::io::Error::other)?;
+            let emit_handle = app.handle().clone();
+            let agent_info = start_loopback_server(database_path.clone(), app_data_dir.clone(), move |event| {
+                let _ = emit_handle.emit("fastflow://agent-mutated", event);
+            })
+            .unwrap_or_else(|_| AgentServerInfo {
+                port: 0,
+                bind_addr: String::new(),
+                base_url: String::new(),
+                running: false,
+            });
+            app.manage(agent_info);
             app.manage(AppState {
                 app_data_dir: app_data_dir.clone(),
                 database_path,
@@ -1295,7 +1349,11 @@ fn main() {
             capture_dispatch_to_panel,
             read_dropped_image_file,
             save_receipt_blob,
-            read_receipt_blob
+            read_receipt_blob,
+            agent_server_info,
+            agent_token_create,
+            agent_token_list,
+            agent_token_revoke
         ])
         .run(tauri::generate_context!())
         .expect("error while running FastFlow");
@@ -1306,12 +1364,20 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    fn test_tmp_root() -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp");
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
     fn temp_db_path(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("fastflow-{label}-{nanos}.sqlite3"))
+        test_tmp_root().join(format!("fastflow-{label}-{nanos}.sqlite3"))
     }
 
     #[test]
@@ -1415,7 +1481,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let temp_dir = std::env::temp_dir().join(format!("fastflow-receipts-{nanos}"));
+        let temp_dir = test_tmp_root().join(format!("fastflow-receipts-{nanos}"));
         let sha = "a".repeat(64);
         let payload = b"RIFFWEBP-test-receipt-bytes".to_vec();
 
@@ -1438,5 +1504,103 @@ mod tests {
         assert_eq!(read_receipt_blob_inner(&temp_dir, &sha).unwrap(), Some(payload));
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn agent_loopback_handles_finance_isolation_claim_steer_and_outbox() {
+        let path = temp_db_path("agent-loopback");
+        let conn = open_database(&path).expect("open db with v0.3.0 tables");
+
+        // Seed auth-session so outbox writes are verified, plus project (with secret monthlyBudget) & task
+        conn.execute(
+            "INSERT INTO fastflow_meta (id, payload) VALUES ('auth-session-v1', ?1)",
+            params!["{\"workspaceId\":\"ws-1\",\"deviceId\":\"dev-1\"}"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO fastflow_entities (entity_type, id, payload) VALUES ('project', 'p-1', ?1)",
+            params!["{\"id\":\"p-1\",\"name\":\"核心\",\"maxConcurrency\":1,\"monthlyBudget\":99999}"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO fastflow_entities (entity_type, id, payload) VALUES ('task', 't-1', ?1)",
+            params!["{\"id\":\"t-1\",\"title\":\"桌面回环单\",\"projectId\":\"p-1\",\"column\":\"week\",\"completed\":false,\"version\":1,\"pendingHumanSteer\":{\"id\":\"st-1\",\"instruction\":\"保留圆角胶囊\",\"createdAt\":\"2026-12-13T10:00:00Z\",\"authorName\":\"老板\",\"deliveredAt\":null}}"],
+        )
+        .unwrap();
+
+        let created = create_agent_token_in_db(&conn, "ag-1", "本地Agent", None).expect("create token");
+        assert!(created.token.starts_with("ff_ag_"));
+        assert_eq!(list_agent_tokens_in_db(&conn).unwrap().len(), 1);
+
+        let mut headers = HashMap::new();
+        headers.insert("host".into(), "127.0.0.1:18787".into());
+        headers.insert("authorization".into(), format!("Bearer {}", created.token));
+
+        // 1. Finance / sync endpoints must return 403 AGENT_FINANCE_FORBIDDEN
+        let (status, _, body, _) =
+            agent_server::handle_http_request(&conn, "GET", "/sync/pull", &headers, &[]);
+        assert_eq!(status, 403);
+        assert_eq!(body["code"], "AGENT_FINANCE_FORBIDDEN");
+
+        // 2. Origin header must be blocked with 403 ORIGIN_FORBIDDEN (anti-CSRF)
+        let mut csrf_headers = headers.clone();
+        csrf_headers.insert("origin".into(), "https://evil.example".into());
+        let (csrf_status, _, csrf_body, _) =
+            agent_server::handle_http_request(&conn, "GET", "/agent/v1/health", &csrf_headers, &[]);
+        assert_eq!(csrf_status, 403);
+        assert_eq!(csrf_body["code"], "ORIGIN_FORBIDDEN");
+
+        // 3. Claim task -> succeeds, strips monthlyBudget, writes fastflow_outbox
+        let (claim_status, _, claim_body, mutated) =
+            agent_server::handle_http_request(&conn, "POST", "/agent/v1/tasks/t-1/claim", &headers, b"{}");
+        assert_eq!(claim_status, 200);
+        assert!(mutated.is_some());
+        assert!(!claim_body.to_string().contains("99999"));
+        let lease_token = claim_body["leaseToken"].as_str().unwrap().to_string();
+
+        let outbox_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM fastflow_outbox WHERE status = 'pending'", [], |r| r.get(0))
+            .unwrap();
+        assert!(outbox_count >= 1);
+
+        // 4. Progress/heartbeat piggybacks pendingHumanSteer
+        let progress_payload = serde_json::json!({ "leaseToken": lease_token, "stage": 2 }).to_string();
+        let (prog_status, _, prog_body, _) = agent_server::handle_http_request(
+            &conn,
+            "POST",
+            "/agent/v1/tasks/t-1/progress",
+            &headers,
+            progress_payload.as_bytes(),
+        );
+        assert_eq!(prog_status, 200);
+        assert_eq!(prog_body["humanSteer"]["instruction"], "保留圆角胶囊");
+
+        // 5. Deliver moves task to review
+        let deliver_payload = serde_json::json!({
+            "leaseToken": lease_token,
+            "summary": "回环联调通过",
+            "verifyExitCode": 0
+        })
+        .to_string();
+        let (del_status, _, del_body, _) = agent_server::handle_http_request(
+            &conn,
+            "POST",
+            "/agent/v1/tasks/t-1/deliver",
+            &headers,
+            deliver_payload.as_bytes(),
+        );
+        assert_eq!(del_status, 200);
+        assert_eq!(del_body["nextColumn"], "review");
+
+        // 6. Revoking token invalidates future calls
+        assert!(revoke_agent_token_in_db(&conn, &created.id).unwrap());
+        let (revoked_status, _, _, _) =
+            agent_server::handle_http_request(&conn, "GET", "/agent/v1/health", &headers, &[]);
+        assert_eq!(revoked_status, 401);
+
+        drop(conn);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
     }
 }

@@ -3,7 +3,8 @@ import cors from "@fastify/cors";
 import Fastify, { type FastifyInstance } from "fastify";
 import { ZodError, z } from "zod";
 import type { SyncChange } from "@fastflow/sync";
-import { createAccessToken, hashAccessToken, hashPassword, verifyPassword } from "./auth";
+import { createAccessToken, hashAccessToken, hashPassword, isAgentAccessToken, verifyPassword } from "./auth";
+import { registerAgentAndOrchestrationRoutes } from "./agent-routes";
 import type { ApiRepository, WorkspaceRole } from "./repository";
 
 const registerInput = z.object({
@@ -17,7 +18,16 @@ const changeInput = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
   deviceId: z.string().min(1),
-  entityType: z.enum(["task", "note", "bill", "project"]),
+  entityType: z.enum([
+    "task",
+    "note",
+    "bill",
+    "project",
+    "member",
+    "task_event",
+    "project_rule",
+    "orchestration_config",
+  ]),
   entityId: z.string().min(1),
   operation: z.enum(["upsert", "delete"]),
   version: z.number().int().positive(),
@@ -40,11 +50,25 @@ export interface BuildAppOptions {
   vlmBaseUrl?: string;
   vlmModel?: string;
   fetchImpl?: typeof fetch;
+  now?: () => Date;
 }
 
 export function buildApp(repository: ApiRepository, options?: BuildAppOptions): FastifyInstance {
   const app = Fastify({ logger: false, bodyLimit: 4 * 1024 * 1024 });
-  void app.register(cors, { origin: process.env.CORS_ORIGIN?.split(",") ?? true, methods: ["GET", "POST"] });
+  void app.register(cors, { origin: process.env.CORS_ORIGIN?.split(",") ?? true, methods: ["GET", "POST", "PUT"] });
+
+  // Layer 1 of 4-Layer Finance Isolation:
+  // Any ff_ag_ Agent Token hitting non-/agent/v1/* endpoints (including /sync/*, /bills*, /ai/parse-ledger, /workspaces*)
+  // is immediately hard-rejected with 403 AGENT_FINANCE_FORBIDDEN.
+  app.addHook("onRequest", async (request, reply) => {
+    const bearer = request.headers.authorization?.replace(/^Bearer\s+/i, "").trim();
+    if (isAgentAccessToken(bearer) && !request.url.startsWith("/agent/v1/")) {
+      return reply.code(403).send({
+        code: "AGENT_FINANCE_FORBIDDEN",
+        error: "Agent Token 严禁访问财务账本、票据解析或全量工作区同步接口",
+      });
+    }
+  });
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof ZodError) return reply.code(400).send({ error: "Invalid request", details: error.issues });
     const fastifyError = error as { statusCode?: number; message?: string };
@@ -222,6 +246,11 @@ export function buildApp(repository: ApiRepository, options?: BuildAppOptions): 
       model,
       latencyMs: Math.max(1, Date.now() - startedAt),
     };
+  });
+
+  registerAgentAndOrchestrationRoutes(app, repository, {
+    now: options?.now,
+    authenticateHuman: authenticate,
   });
 
   return app;
